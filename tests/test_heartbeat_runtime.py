@@ -1,7 +1,8 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from mochi import db, heartbeat, heartbeat_runtime as runtime
+from mochi import config, db, heartbeat, heartbeat_runtime as runtime
 
 
 def test_free_time_plan_survives_restart_but_not_intervening_chat(monkeypatch):
@@ -38,3 +39,69 @@ def test_free_time_plan_survives_restart_but_not_intervening_chat(monkeypatch):
     assert heartbeat._state == heartbeat.SLEEPING
     assert not heartbeat.free_time_turn_available(None)
     assert runtime.get_schedulable_runs(now=due + timedelta(seconds=1)) == []
+
+    # Idle-day gating: skip Bedtime LLM and Nightly maintenance when no new user messages arrived.
+    tz = config.TZ
+    day1_msg = datetime(2026, 12, 1, 14, 0, tzinfo=tz)
+    day2_maint = datetime(2026, 12, 2, 3, 5, tzinfo=tz)
+    day2_night = datetime(2026, 12, 2, 23, 5, tzinfo=tz)
+    day3_maint = datetime(2026, 12, 3, 3, 5, tzinfo=tz)
+    day3_morning = datetime(2026, 12, 3, 10, 0, tzinfo=tz)
+    day4_maint = datetime(2026, 12, 4, 3, 5, tzinfo=tz)
+
+    with db._connect() as conn:
+        conn.execute(
+            "INSERT INTO messages (user_id, role, content, created_at) VALUES (?, 'user', ?, ?)",
+            (1, "hello", day1_msg.isoformat()),
+        )
+        conn.commit()
+
+    # Day 2 03:05 has unmaintained day-1 user activity -> maintenance eligible.
+    assert heartbeat._has_user_activity_for_maintenance(1, day2_maint, 3) is True
+    with db._connect() as conn:
+        conn.execute(
+            "INSERT INTO scheduled_runs (job_name, period_key, status, attempt_count, started_at, finished_at, error) "
+            "VALUES ('nightly', ?, 'success', 1, ?, ?, '')",
+            (config.logical_today(day2_maint), day2_maint.isoformat(), day2_maint.isoformat()),
+        )
+        conn.commit()
+
+    # Day 2 23:05 has no day-2 user messages -> Bedtime skips Main LLM, still sleeps.
+    class NightClock(datetime):
+        @classmethod
+        def now(cls, tz_arg=None):
+            return day2_night.astimezone(tz_arg) if tz_arg else day2_night
+
+    prepare_calls = []
+
+    async def fake_prepare(entry):
+        prepare_calls.append(entry)
+        return SimpleNamespace(disposition="skip", successful_effects=False)
+
+    async def fake_deliver(*_args, **_kwargs):
+        return True
+
+    monkeypatch.setattr(heartbeat, "datetime", NightClock)
+    monkeypatch.setattr(heartbeat, "_last_sleep_at", None)
+    heartbeat.set_main_runtime_callbacks(fake_prepare, fake_deliver, "fake")
+    heartbeat.wake_up("test")
+    assert asyncio.run(heartbeat.run_silent_bedtime(1, "silence")) is False
+    assert prepare_calls == []
+    assert heartbeat._state == heartbeat.SLEEPING
+
+    # Day 3 03:05 has no user messages since Day 2 nightly -> maintenance skipped.
+    heartbeat._maintenance_skipped_period = None
+    assert asyncio.run(heartbeat._run_maintenance_if_due(1, day3_maint)) is False
+    assert db.get_scheduled_run("nightly", config.logical_today(day3_maint)) is None
+
+    # A new user message on Day 3 morning does not trigger Day 3's already-skipped 03:00 maintenance,
+    # enables Day 3 Bedtime, and makes Day 4 03:05 maintenance eligible.
+    with db._connect() as conn:
+        conn.execute(
+            "INSERT INTO messages (user_id, role, content, created_at) VALUES (?, 'user', ?, ?)",
+            (1, "morning", day3_morning.isoformat()),
+        )
+        conn.commit()
+    assert heartbeat._has_user_activity_for_maintenance(1, day3_morning, 3) is False
+    assert heartbeat._has_user_activity_for_maintenance(1, day4_maint, 3) is True
+    assert heartbeat._has_user_activity_for_bedtime(1, day3_morning.replace(hour=23)) is True

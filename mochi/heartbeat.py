@@ -109,6 +109,7 @@ _last_sleep_at: datetime | None = (
     _state_changed_at if _state == SLEEPING else None
 )
 _silent_pause = False
+_maintenance_skipped_period: str | None = None
 
 _dream_callback = None
 _runtime_prepare_callback = None
@@ -120,9 +121,10 @@ _chat_activity_generation = 0
 
 def reload_state_after_config_seed() -> None:
     """Resolve initial state again after .env settings enter the DB."""
-    global _state, _state_changed_at, _last_sleep_at
+    global _state, _state_changed_at, _last_sleep_at, _maintenance_skipped_period
     _state, _state_changed_at = _init_state()
     _last_sleep_at = _state_changed_at if _state == SLEEPING else None
+    _maintenance_skipped_period = None
 
 
 def set_dream_callback(callback) -> None:
@@ -278,6 +280,61 @@ def bedtime_entry_timeout() -> float:
     return float(_effective("BEDTIME_ENTRY_TIMEOUT_S"))
 
 
+def _parse_ts(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+        return parsed.replace(tzinfo=TZ) if parsed.tzinfo is None else parsed.astimezone(TZ)
+    except (TypeError, ValueError):
+        return None
+
+
+def _last_user_message_at(user_id: int) -> datetime | None:
+    return _parse_ts(get_last_user_message_time(user_id))
+
+
+def _has_user_activity_for_bedtime(user_id: int, now: datetime) -> bool:
+    last = _last_user_message_at(user_id)
+    if last is None or logical_today(last) != logical_today(now):
+        return False
+    if _last_sleep_at is not None and last <= _last_sleep_at:
+        return False
+    return True
+
+
+def _has_user_activity_for_maintenance(
+    user_id: int,
+    now: datetime,
+    maintenance_hour: int,
+) -> bool:
+    day_start = now.replace(
+        hour=maintenance_hour, minute=0, second=0, microsecond=0,
+    )
+    conn = _connect()
+    try:
+        last_run = conn.execute(
+            "SELECT started_at FROM scheduled_runs "
+            "WHERE job_name = 'nightly' AND status = 'success' "
+            "ORDER BY period_key DESC LIMIT 1",
+        ).fetchone()
+        since = _parse_ts(last_run["started_at"]) if last_run else None
+        cursor = conn.execute(
+            "SELECT created_at FROM messages "
+            "WHERE user_id = ? AND role = 'user' "
+            "ORDER BY id DESC",
+            (user_id,),
+        )
+        for row in cursor:
+            ts = _parse_ts(row["created_at"])
+            if ts is None or ts >= day_start:
+                continue
+            return since is None or ts > since
+    finally:
+        conn.close()
+    return False
+
+
 async def run_silent_bedtime(user_id: int, trigger: str) -> bool:
     from mochi.transport import DeliveryError
 
@@ -286,6 +343,9 @@ async def run_silent_bedtime(user_id: int, trigger: str) -> bool:
     timeout = bedtime_entry_timeout()
     try:
         if not bedtime_entry_enabled():
+            return False
+        if not _has_user_activity_for_bedtime(user_id, datetime.now(TZ)):
+            log_heartbeat(_state, "bedtime_skipped", f"{trigger}; no_user_messages")
             return False
         if _runtime_prepare_callback is None or _runtime_delivery_callback is None:
             raise RuntimeError("Bedtime Main callbacks are not registered")
@@ -427,11 +487,19 @@ async def _run_maintenance_if_due(
     user_id: int,
     now: datetime | None = None,
 ) -> bool:
+    global _maintenance_skipped_period
     if not _effective("MAINTENANCE_ENABLED"):
         return False
     now = now or datetime.now(TZ)
     period = logical_today(now)
-    if now.hour < _effective("MAINTENANCE_HOUR"):
+    maintenance_hour = int(_effective("MAINTENANCE_HOUR"))
+    if now.hour < maintenance_hour:
+        return False
+    if _maintenance_skipped_period == period:
+        return False
+    if not _has_user_activity_for_maintenance(user_id, now, maintenance_hour):
+        _maintenance_skipped_period = period
+        log_heartbeat(_state, "maintenance_skipped", "no_user_messages")
         return False
     from mochi.db import claim_scheduled_run, finish_scheduled_run
 
