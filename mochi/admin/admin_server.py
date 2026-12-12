@@ -782,7 +782,11 @@ if HAS_FASTAPI:
     # ═══════════════════════════════════════════════════════════════════════
 
     _PREFERENCE_KEYS = (
-        "TIMEZONE_OFFSET_HOURS", "MAX_DAILY_PROACTIVE", "WEEKLY_MAINTENANCE_ENABLED",
+        "TIMEZONE_OFFSET_HOURS",
+        "SLEEP_AFTER_HOUR",
+        "WAKE_EARLIEST_HOUR",
+        "MAX_DAILY_PROACTIVE",
+        "WEEKLY_MAINTENANCE_ENABLED",
     )
 
     @app.get("/api/preferences", dependencies=[Depends(_verify_token)])
@@ -805,7 +809,8 @@ if HAS_FASTAPI:
 
     @app.put("/api/preferences", dependencies=[Depends(_verify_token)])
     async def api_set_preferences(request: Request):
-        from mochi.admin.admin_db import set_system_override
+        from mochi.admin.admin_db import get_system_config, set_system_override
+        from mochi.heartbeat import hour_in_half_open
         from mochi.settings import SettingsError, normalize_runtime_values
 
         body = await request.json()
@@ -828,6 +833,17 @@ if HAS_FASTAPI:
             if isinstance(raw_value, float) and raw_value.is_integer():
                 raw_value = int(raw_value)
             values[key.lower()] = str(raw_value)
+        if set(values) & {"sleep_after_hour", "wake_earliest_hour"}:
+            try:
+                sleep_raw = int(values["sleep_after_hour"]) if "sleep_after_hour" in values else int(get_system_config("SLEEP_AFTER_HOUR"))
+                wake_raw = int(values["wake_earliest_hour"]) if "wake_earliest_hour" in values else int(get_system_config("WAKE_EARLIEST_HOUR"))
+            except (TypeError, ValueError):
+                pass
+            else:
+                if 0 <= sleep_raw <= 24 and 0 <= wake_raw <= 23 and sleep_raw % 24 != wake_raw % 24:
+                    fallback_h = int(get_system_config("FALLBACK_WAKE_HOUR")) % 24
+                    if not hour_in_half_open(fallback_h, wake_raw, sleep_raw):
+                        values["fallback_wake_hour"] = str(wake_raw)
         try:
             normalized = normalize_runtime_values(values)
         except SettingsError as exc:

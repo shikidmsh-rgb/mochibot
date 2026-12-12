@@ -105,3 +105,68 @@ def test_free_time_plan_survives_restart_but_not_intervening_chat(monkeypatch):
     assert heartbeat._has_user_activity_for_maintenance(1, day3_morning, 3) is False
     assert heartbeat._has_user_activity_for_maintenance(1, day4_maint, 3) is True
     assert heartbeat._has_user_activity_for_bedtime(1, day3_morning.replace(hour=23)) is True
+
+
+def test_cross_midnight_sleep_hours_and_wake_boundaries(monkeypatch):
+    from mochi.admin.admin_db import set_system_override
+
+    tz = config.TZ
+
+    def freeze(at: datetime):
+        class Frozen(datetime):
+            @classmethod
+            def now(cls, tz_arg=None):
+                return at.astimezone(tz_arg) if tz_arg else at
+
+        monkeypatch.setattr(heartbeat, "datetime", Frozen)
+
+    # Default 23:00-06:00 rest window: 23:10 message must NOT wake sleeping bot.
+    set_system_override("SLEEP_AFTER_HOUR", "23")
+    set_system_override("WAKE_EARLIEST_HOUR", "6")
+    set_system_override("FALLBACK_WAKE_HOUR", "10")
+    monkeypatch.setattr(heartbeat, "_state", heartbeat.SLEEPING)
+    freeze(datetime(2026, 12, 12, 23, 10, tzinfo=tz))
+    assert not heartbeat.should_wake_on_message()
+    freeze(datetime(2026, 12, 13, 5, 50, tzinfo=tz))
+    assert not heartbeat.should_wake_on_message()
+    freeze(datetime(2026, 12, 13, 6, 5, tzinfo=tz))
+    assert heartbeat.should_wake_on_message()
+
+    # Cross-midnight rest 01:00-08:00 (awake 08:00-01:00).
+    set_system_override("SLEEP_AFTER_HOUR", "1")
+    set_system_override("WAKE_EARLIEST_HOUR", "8")
+    set_system_override("FALLBACK_WAKE_HOUR", "10")
+    assert heartbeat._is_awake_hour(0)
+    assert heartbeat._is_awake_hour(8)
+    assert heartbeat._is_awake_hour(23)
+    assert not heartbeat._is_awake_hour(1)
+    assert not heartbeat._is_awake_hour(7)
+
+    freeze(datetime(2026, 12, 13, 0, 30, tzinfo=tz))
+    assert heartbeat.should_wake_on_message()
+    freeze(datetime(2026, 12, 13, 1, 30, tzinfo=tz))
+    assert not heartbeat.should_wake_on_message()
+
+    # Scheduled wake across midnight: slept early on Dec 12 22:00 must stay asleep at Dec 13 00:30.
+    monkeypatch.setattr(heartbeat, "_state_changed_at", datetime(2026, 12, 12, 22, 0, tzinfo=tz))
+    assert not heartbeat.should_wake_on_schedule(datetime(2026, 12, 13, 0, 30, tzinfo=tz))
+    # Slept since Dec 12 02:00 wakes once past Dec 12 10:00.
+    monkeypatch.setattr(heartbeat, "_state_changed_at", datetime(2026, 12, 12, 2, 0, tzinfo=tz))
+    assert heartbeat.should_wake_on_schedule(datetime(2026, 12, 12, 10, 5, tzinfo=tz))
+    assert not heartbeat.should_wake_on_schedule(datetime(2026, 12, 13, 1, 5, tzinfo=tz))
+
+    # Free Time daily plan still schedules slots when sleep wraps past midnight (08:00-01:00).
+    draws = iter((0.0, 0.25, 0.0, 0.75))
+    keys = runtime.ensure_daily_free_time_plan(
+        user_id=1, channel_id=1, transport="fake",
+        now=datetime(2026, 12, 13, 9, 0, tzinfo=tz),
+        max_daily=2, awake=True, wake_hour=8, sleep_hour=1,
+        rng=SimpleNamespace(random=draws.__next__),
+    )
+    assert len(keys) == 2
+
+    # Legacy sleep_after_hour=24 behaves identically to midnight (0).
+    set_system_override("SLEEP_AFTER_HOUR", "24")
+    set_system_override("WAKE_EARLIEST_HOUR", "6")
+    assert heartbeat._is_awake_hour(23)
+    assert not heartbeat._is_awake_hour(0)

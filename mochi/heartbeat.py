@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, time, timedelta
 from pathlib import Path
 
 from mochi.config import (
@@ -65,8 +65,37 @@ def _sleep_after_hour() -> int:
     return int(_effective("SLEEP_AFTER_HOUR"))
 
 
+def hour_in_half_open(hour: int, start: int, end: int) -> bool:
+    """Return True when ``hour`` falls in ``[start, end)`` on a 24-hour clock.
+
+    ``end == 24`` is treated as midnight (``0``). When ``end < start``, the
+    range wraps past midnight (e.g. awake 08:00–01:00).
+    """
+    hour %= 24
+    start %= 24
+    end %= 24
+    if start == end:
+        return False
+    if start < end:
+        return start <= hour < end
+    return hour >= start or hour < end
+
+
+def _current_window_start(now: datetime, start_hour: int, end_hour: int) -> datetime:
+    local_now = now.astimezone(TZ) if now.tzinfo else now.replace(tzinfo=TZ)
+    start_h = start_hour % 24
+    end_h = end_hour % 24
+    wraps = start_h > end_h
+    day = (
+        local_now.date() - timedelta(days=1)
+        if wraps and local_now.hour < end_h
+        else local_now.date()
+    )
+    return datetime.combine(day, time(start_h, 0), tzinfo=TZ)
+
+
 def _is_awake_hour(hour: int) -> bool:
-    return _wake_earliest_hour() <= hour < _sleep_after_hour()
+    return hour_in_half_open(hour, _wake_earliest_hour(), _sleep_after_hour())
 
 
 def _is_rest_hour(hour: int) -> bool:
@@ -251,20 +280,16 @@ def cancel_sleep_transition() -> None:
 
 
 def should_wake_on_message() -> bool:
-    return (
-        _state == SLEEPING
-        and datetime.now(TZ).hour >= _wake_earliest_hour()
-    )
+    return _state == SLEEPING and _is_awake_hour(datetime.now(TZ).hour)
 
 
 def should_wake_on_schedule(now: datetime) -> bool:
     fallback_hour = int(_effective("FALLBACK_WAKE_HOUR"))
+    sleep_hour = _sleep_after_hour()
     return (
         _state == SLEEPING
-        and fallback_hour <= now.hour < _sleep_after_hour()
-        and _state_changed_at < now.replace(
-            hour=fallback_hour, minute=0, second=0, microsecond=0,
-        )
+        and hour_in_half_open(now.hour, fallback_hour, sleep_hour)
+        and _state_changed_at < _current_window_start(now, fallback_hour, sleep_hour)
     )
 
 

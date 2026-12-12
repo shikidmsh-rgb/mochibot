@@ -62,13 +62,28 @@ def ensure_daily_free_time_plan(
     """Persist the day's random opportunities; setting changes share its budget."""
     rng = rng or random.SystemRandom()
     local_now = now.astimezone(TZ)
-    local_date = local_now.date().isoformat()
     now_iso = _iso(now)
     max_daily = max(0, min(10, int(max_daily)))
-    start = local_now.replace(hour=wake_hour, minute=0, second=0, microsecond=0)
-    end = datetime.combine(
-        local_now.date(), time(min(FREE_TIME_AWAKE_END.hour, sleep_hour)), tzinfo=TZ,
+    wake_h = wake_hour % 24
+    sleep_h = sleep_hour % 24
+    if wake_h == sleep_h:
+        return []
+    wraps = wake_h > sleep_h
+    plan_day = (
+        local_now.date() - timedelta(days=1)
+        if wraps and local_now.hour < sleep_h
+        else local_now.date()
     )
+    plan_date = plan_day.isoformat()
+    day_prefix = f"free_time:{plan_date}:%"
+    start = datetime.combine(plan_day, time(wake_h, 0), tzinfo=TZ)
+    awake_end = datetime.combine(
+        plan_day + timedelta(days=1) if wraps else plan_day,
+        time(sleep_h, 0),
+        tzinfo=TZ,
+    )
+    cap_end = datetime.combine(plan_day, FREE_TIME_AWAKE_END, tzinfo=TZ)
+    end = cap_end if start < cap_end < awake_end else awake_end
     if not awake or not start <= local_now < end:
         return []
     marker = (
@@ -92,13 +107,13 @@ def ensure_daily_free_time_plan(
             "handled_at = ?, next_attempt_at = NULL "
             "WHERE entry_kind = 'free_time' AND user_id = ? AND run_key LIKE ? "
             "AND status = 'pending'",
-            (now_iso, user_id, _day_prefix(now)),
+            (now_iso, user_id, day_prefix),
         )
         consumed = conn.execute(
             "SELECT COUNT(*) FROM heartbeat_runs "
             "WHERE entry_kind = 'free_time' AND user_id = ? AND run_key LIKE ? "
             "AND attempt_count > 0",
-            (user_id, _day_prefix(now)),
+            (user_id, day_prefix),
         ).fetchone()[0]
         remaining = max(0, max_daily - int(consumed))
         if local_now < end:
@@ -108,7 +123,7 @@ def ensure_daily_free_time_plan(
                     continue
                 due = start + timedelta(seconds=rng.random() * window_seconds)
                 due_iso = _iso(due)
-                run_key = f"free_time:{local_date}:{ordinal}:{due_iso}"
+                run_key = f"free_time:{plan_date}:{ordinal}:{due_iso}"
                 conn.execute(
                     "INSERT OR IGNORE INTO heartbeat_runs "
                     "(run_key, entry_kind, user_id, channel_id, transport, "

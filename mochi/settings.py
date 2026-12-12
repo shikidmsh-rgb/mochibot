@@ -42,8 +42,8 @@ class RuntimeField:
 RUNTIME_FIELDS = {
     "sleep_after_hour": RuntimeField(
         "休息时段起点",
-        "每天从哪个本地小时起进入计划休息时段；24 表示午夜。进入时段不等于立刻睡着。",
-        1, 24,
+        "每天从哪个本地小时起进入计划休息时段（0–23，支持跨午夜；24 视为 0 点）。进入时段不等于立刻睡着。",
+        0, 24,
     ),
     "wake_earliest_hour": RuntimeField(
         "消息唤醒起点", "每天从哪个本地小时起，用户的消息可以唤醒正在休息的你。", 0, 23,
@@ -335,16 +335,22 @@ def normalize_runtime_values(values: dict[str, str]) -> dict[str, int | float]:
             raise SettingsError("invalid_setting_value", f"配置值不符合类型或范围：runtime.{key}。") from exc
         normalized[key] = value
     if set(values) & {"sleep_after_hour", "wake_earliest_hour", "fallback_wake_hour"}:
+        from mochi.heartbeat import hour_in_half_open
+
         hours = {
             key: normalized.get(key, get_system_config(key.upper()))
             for key in ("sleep_after_hour", "wake_earliest_hour", "fallback_wake_hour")
         }
-        if (
-            hours["wake_earliest_hour"] >= hours["sleep_after_hour"]
-            or hours["fallback_wake_hour"] >= hours["sleep_after_hour"]
-        ):
+        wake_h = int(hours["wake_earliest_hour"]) % 24
+        sleep_h = int(hours["sleep_after_hour"]) % 24
+        fallback_h = int(hours["fallback_wake_hour"]) % 24
+        if wake_h == sleep_h:
             raise SettingsError(
-                "invalid_awake_window", "消息唤醒起点和自动起床时间必须早于休息时段起点。",
+                "invalid_awake_window", "消息唤醒起点和休息时段起点不能相同。",
+            )
+        if not hour_in_half_open(fallback_h, wake_h, sleep_h):
+            raise SettingsError(
+                "invalid_awake_window", "自动起床时间必须落在清醒时段内。",
             )
     return normalized
 

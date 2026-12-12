@@ -1538,6 +1538,14 @@ async function loadSettings() {
     const timezone = prefs.TIMEZONE_OFFSET_HOURS || {value: 8, default: 8, source: 'default'};
     const browserTimezone = -(new Date().getTimezoneOffset() / 60);
     const timezoneValue = timezone.source === 'default' ? browserTimezone : timezone.value;
+    const sleepAfterRaw = Number(prefs.SLEEP_AFTER_HOUR?.value ?? prefs.SLEEP_AFTER_HOUR?.default ?? 23);
+    const wakeEarliestRaw = Number(prefs.WAKE_EARLIEST_HOUR?.value ?? prefs.WAKE_EARLIEST_HOUR?.default ?? 6);
+    const sleepAfterHour = Number.isFinite(sleepAfterRaw) ? ((Math.trunc(sleepAfterRaw) % 24) + 24) % 24 : 23;
+    const wakeEarliestHour = Number.isFinite(wakeEarliestRaw) ? ((Math.trunc(wakeEarliestRaw) % 24) + 24) % 24 : 6;
+    const hourOptions = selected => Array.from({length: 24}, (_, h) => {
+      const label = String(h).padStart(2, '0') + ':00';
+      return `<option value="${h}"${h === selected ? ' selected' : ''}>${label}</option>`;
+    }).join('');
     const proactive = prefs.MAX_DAILY_PROACTIVE || {value: 5, default: 5};
     const proactiveEnabled = Number(proactive.value) > 0;
     const proactiveLimit = proactiveEnabled ? Number(proactive.value) : Number(proactive.default || 5);
@@ -1550,6 +1558,15 @@ async function loadSettings() {
         </div>
         <input class="form-input" id="pref-timezone" type="number" min="-12" max="14" step="0.25" style="width:100px" value="${esc(timezoneValue)}">
         <span style="font-size:12px;color:var(--text-soft)">UTC 偏移</span>
+      </div>
+      <div class="config-form-row" style="display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--border)">
+        <div style="min-width:220px;flex:1">
+          <div style="font-size:14px">睡眠时段</div>
+          <div style="font-size:12px;color:var(--text-soft)">支持跨午夜（例如 01:00 至 08:00）；休息时段内发消息不会叫醒。</div>
+        </div>
+        <select class="form-input" id="pref-sleep-start" style="width:100px">${hourOptions(sleepAfterHour)}</select>
+        <span style="font-size:12px;color:var(--text-soft)">至</span>
+        <select class="form-input" id="pref-sleep-end" style="width:100px">${hourOptions(wakeEarliestHour)}</select>
       </div>
       <div class="config-form-row" style="display:flex;align-items:center;gap:12px;padding:10px 0">
         <label class="toggle"><input id="pref-proactive-enabled" type="checkbox" ${proactiveEnabled?'checked':''} onchange="toggleProactivePreference()"><span class="slider"></span></label>
@@ -1675,10 +1692,19 @@ function toggleProactivePreference() {
 
 async function savePreferences() {
   const timezone = Number(document.getElementById('pref-timezone')?.value);
+  const sleepAfter = Number(document.getElementById('pref-sleep-start')?.value);
+  const wakeEarliest = Number(document.getElementById('pref-sleep-end')?.value);
   const enabled = document.getElementById('pref-proactive-enabled')?.checked;
   const limit = Number(document.getElementById('pref-proactive-limit')?.value);
   if (!Number.isFinite(timezone) || timezone < -12 || timezone > 14) {
     return showToast('时区必须在 UTC-12 到 UTC+14 之间');
+  }
+  if (!Number.isInteger(sleepAfter) || sleepAfter < 0 || sleepAfter > 23
+      || !Number.isInteger(wakeEarliest) || wakeEarliest < 0 || wakeEarliest > 23) {
+    return showToast('睡眠时段只支持 00:00 到 23:00 的整点');
+  }
+  if (sleepAfter === wakeEarliest) {
+    return showToast('睡眠开始和结束不能是同一个小时');
   }
   if (enabled && (!Number.isInteger(limit) || limit < 1 || limit > 10)) {
     return showToast('每日自由活动机会必须是 1 到 10 的整数');
@@ -1686,6 +1712,8 @@ async function savePreferences() {
   try {
     await api('PUT', '/preferences', {
       TIMEZONE_OFFSET_HOURS: timezone,
+      SLEEP_AFTER_HOUR: sleepAfter,
+      WAKE_EARLIEST_HOUR: wakeEarliest,
       MAX_DAILY_PROACTIVE: enabled ? limit : 0,
       WEEKLY_MAINTENANCE_ENABLED: document.getElementById('pref-dream-enabled').checked,
     });
