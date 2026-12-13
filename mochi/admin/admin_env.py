@@ -69,39 +69,6 @@ def _validate_value(value: str) -> None:
         raise ValueError("Value contains illegal control characters")
 
 
-def _bootstrap_write_env(key: str, value: str) -> None:
-    """Write a key to .env during server bootstrap (bypasses API whitelist).
-
-    This is for server-side startup only (e.g. auto-generating ADMIN_TOKEN).
-    The public write_env_value() still enforces the whitelist for API callers.
-    """
-    _validate_value(value)
-    if not re.match(r"^[A-Z][A-Z0-9_]+$", key):
-        raise ValueError(f"Invalid env key: {key!r}")
-
-    with _ENV_LOCK:
-        path = _env_path()
-        if path.exists():
-            shutil.copy2(path, _env_bak_path())
-            lines = path.read_text(encoding="utf-8").splitlines()
-            found = False
-            for i, line in enumerate(lines):
-                stripped = line.strip()
-                if stripped.startswith("#"):
-                    continue
-                if "=" in stripped and stripped.split("=", 1)[0].strip() == key:
-                    lines[i] = f"{key}={value}"
-                    found = True
-                    break
-            if not found:
-                lines.append(f"{key}={value}")
-            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        else:
-            path.write_text(f"{key}={value}\n", encoding="utf-8")
-
-    log.info("Bootstrap: wrote %s to .env", key)
-
-
 def read_env_value(key: str) -> str | None:
     """Read a key from the .env file directly (not os.environ)."""
     with _ENV_LOCK:

@@ -52,6 +52,8 @@ def model_facts(
     elif protocol == "generateContent":
         candidates = _field(response, "candidates", []) or []
         reason = _field(candidates[0], "finishReason") if candidates else None
+        if not reason and not candidates:
+            reason = _field(_field(response, "promptFeedback"), "blockReason")
         g_usage = _field(response, "usageMetadata")
         used = _count(_field(g_usage, "candidatesTokenCount"))
         gen_cfg = _field(request, "generationConfig") or {}
@@ -70,14 +72,20 @@ def terminal_facts(
     *, reason: str | None, used: int | None, limit: int | None,
     verified_limit: bool, operation_id: str,
 ) -> dict:
-    if reason in {"stop", "tool_calls", "completed", "end_turn", "tool_use", "stop_sequence", "STOP"}:
+    if reason in {
+        "stop", "tool_calls", "completed", "end_turn", "tool_use",
+        "stop_sequence", "STOP", "TOOL_CALLS",
+    }:
         outcome = "completed"
     elif reason in {"length", "max_tokens", "max_output_tokens", "MAX_TOKENS"}:
         outcome = "truncated"
     elif reason in {
         "error", "failed", "cancelled", "incomplete", "content_filter", "refusal",
+        "pause_turn",
         "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
-        "MALFORMED_FUNCTION_CALL",
+        "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION", "LANGUAGE",
+        "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS",
+        "FINISH_REASON_UNSPECIFIED", "NO_IMAGE", "IMAGE_OTHER", "OTHER",
     }:
         outcome = "failed"
     else:

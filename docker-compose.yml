@@ -4,7 +4,7 @@ services:
     restart: unless-stopped
     env_file: .env
     volumes:
-      # data/ includes the SQLite DB and prompt overrides under data/prompts/
+      # data/ includes the SQLite DB, encryption key (.secret_key), and prompt overrides
       - ./data:/app/data
     ports:
       - "8080:8080"

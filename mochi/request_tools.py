@@ -296,8 +296,11 @@ async def _select_tool(query: str, catalog: RequestCatalog) -> str | None:
         cache_write_tokens=response.cache_write_tokens,
         model_span_id=response.usage_span_id,
     )
-    if response.finish_reason not in {"stop", "end_turn", "completed"}:
-        raise ValueError("Tool selection did not complete normally")
+    if not response.is_complete:
+        raise ValueError(
+            "Tool selection did not complete normally: "
+            f"{response.finish_status.value} ({response.finish_reason})"
+        )
     result = json.loads(extract_json(response.content))
     if not isinstance(result, dict) or set(result) != {"tool"}:
         raise ValueError("Tool selection must contain only tool")

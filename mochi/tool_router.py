@@ -145,9 +145,10 @@ async def classify_skills_llm(message: str, user_id: int | None = None,
             model_span_id=response.usage_span_id,
         )
 
-        if response.finish_reason not in {"stop", "end_turn", "completed"}:
+        if not response.is_complete:
             raise ValueError(
-                f"Router output did not complete normally: {response.finish_reason}"
+                "Router output did not complete normally: "
+                f"{response.finish_status.value} ({response.finish_reason})"
             )
         with span("preparation", "router_parse"):
             result = json.loads(extract_json(response.content))

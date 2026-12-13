@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Iterable
 
@@ -168,10 +169,32 @@ def tool_call_error(tool_name: object, code: str, message: str) -> str:
     ))
 
 
+def _json_equal(left: object, right: object) -> bool:
+    """JSON-semantic equality that distinguishes booleans from numbers."""
+    if isinstance(left, bool) or isinstance(right, bool):
+        return type(left) is type(right) and left == right
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        return left == right
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, list):
+        return len(left) == len(right) and all(
+            _json_equal(a, b) for a, b in zip(left, right)
+        )
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(
+            _json_equal(left[k], right[k]) for k in left
+        )
+    return left == right
+
+
 def _validate_schema(value: object, schema: dict, *, path: str) -> str | None:
-    """Validate the small JSON Schema subset used by MochiBot tools."""
+    """Validate the JSON Schema subset declared by MochiBot tools."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return f"{path} must be a finite number"
+
     enum = schema.get("enum")
-    if isinstance(enum, list) and value not in enum:
+    if isinstance(enum, list) and not any(_json_equal(value, item) for item in enum):
         return f"{path} must be one of {enum!r}"
 
     expected_type = schema.get("type")
@@ -186,6 +209,38 @@ def _validate_schema(value: object, schema: dict, *, path: str) -> str | None:
             _matches_type(value, item) for item in allowed_types
         ):
             return f"{path} must be one of {allowed_types!r}"
+
+    if isinstance(value, str):
+        min_length = schema.get("minLength")
+        max_length = schema.get("maxLength")
+        if type(min_length) is int and len(value) < min_length:
+            return f"{path} must be at least {min_length} characters"
+        if type(max_length) is int and len(value) > max_length:
+            return f"{path} must be at most {max_length} characters"
+        pattern = schema.get("pattern")
+        if isinstance(pattern, str):
+            try:
+                matched = re.search(pattern, value) is not None
+            except re.error:
+                return f"{path} has an invalid schema pattern"
+            if not matched:
+                return f"{path} does not match required pattern {pattern!r}"
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        minimum = schema.get("minimum")
+        maximum = schema.get("maximum")
+        if (
+            isinstance(minimum, (int, float))
+            and not isinstance(minimum, bool)
+            and value < minimum
+        ):
+            return f"{path} must be >= {minimum}"
+        if (
+            isinstance(maximum, (int, float))
+            and not isinstance(maximum, bool)
+            and value > maximum
+        ):
+            return f"{path} must be <= {maximum}"
 
     if isinstance(value, dict):
         required = schema.get("required")
@@ -213,10 +268,14 @@ def _validate_schema(value: object, schema: dict, *, path: str) -> str | None:
     if isinstance(value, list):
         min_items = schema.get("minItems")
         max_items = schema.get("maxItems")
-        if isinstance(min_items, int) and len(value) < min_items:
+        if type(min_items) is int and len(value) < min_items:
             return f"{path} must contain at least {min_items} items"
-        if isinstance(max_items, int) and len(value) > max_items:
+        if type(max_items) is int and len(value) > max_items:
             return f"{path} must contain at most {max_items} items"
+        if schema.get("uniqueItems") is True:
+            for index, item in enumerate(value):
+                if any(_json_equal(item, prev) for prev in value[:index]):
+                    return f"{path} items must be unique"
         item_schema = schema.get("items")
         if isinstance(item_schema, dict):
             for index, item in enumerate(value):

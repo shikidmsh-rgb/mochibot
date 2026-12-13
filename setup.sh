@@ -80,12 +80,12 @@ if [ "$HAS_DESKTOP" = true ]; then
 
 else
     echo "  No desktop detected (cloud server?)."
-    echo "  Admin portal will start at http://127.0.0.1:8080"
-    echo "  A token will be auto-generated for security."
+    echo "  Admin portal will start at http://127.0.0.1:8080 (localhost only)."
     echo ""
     echo "  Use an SSH tunnel:"
-    echo "    ssh -L 8080:localhost:8080 user@your-server-ip"
-    echo "    Then open http://localhost:8080?token=YOUR_TOKEN"
+    echo "    ssh -L 8080:127.0.0.1:8080 user@your-server-ip"
+    echo "    Then open http://127.0.0.1:8080"
+    echo "  For direct remote access, set ADMIN_BIND=0.0.0.0 and ADMIN_TOKEN in .env."
     echo ""
 fi
 

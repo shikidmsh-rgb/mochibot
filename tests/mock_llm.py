@@ -11,8 +11,13 @@ class MockLLMProvider(LLMProvider):
         self._responses = list(responses)
         self.call_log = []
 
-    def chat(self, messages, tools=None, temperature=None, max_tokens=2048):
-        self.call_log.append({"messages": deepcopy(messages), "tools": deepcopy(tools)})
+    def chat(self, messages, tools=None, temperature=None, max_tokens=2048,
+             *, allow_tools=True, **kwargs):
+        self.call_log.append({
+            "messages": deepcopy(messages),
+            "tools": deepcopy(tools),
+            "allow_tools": allow_tools,
+        })
         if not self._responses:
             raise AssertionError("Unexpected additional model call")
         response = self._responses.pop(0)

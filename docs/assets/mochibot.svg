@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="title">
+  <title id="title">MochiBot</title>
+  <defs>
+    <linearGradient id="sakura" x1="0.18" y1="0" x2="0.65" y2="0.85">
+      <stop stop-color="#ffacb2"/>
+      <stop offset="1" stop-color="#fa7379"/>
+    </linearGradient>
+    <linearGradient id="matcha" x1="0.2" y1="0" x2="0.7" y2="0.9">
+      <stop stop-color="#d2e888"/>
+      <stop offset="1" stop-color="#96b54a"/>
+    </linearGradient>
+    <linearGradient id="rice" x1="0.32" y1="0" x2="0.56" y2="1">
+      <stop stop-color="#fffaf1"/>
+      <stop offset="1" stop-color="#f9e6c9"/>
+    </linearGradient>
+  </defs>
+  <g stroke-width="2.5" stroke-linejoin="round">
+    <path fill="url(#sakura)" stroke="#ee707b" d="M24 73C14 68 10 58 10 49C10 29 25 12 44 12C61 12 74 23 77 41L63 71Z"/>
+    <path fill="url(#matcha)" stroke="#96b04a" d="M62 57C64 41 75 31 89 31C106 31 119 47 119 64C119 79 110 90 96 95Z"/>
+    <path fill="url(#rice)" stroke="#d5b996" d="M55 48C79 48 99 66 99 88C99 106 82 117 55 117C46 117 39 116 33 114C29 113 23 117 16 116C12 115.5 11 113 13 110C17 104 17 103 15 99C12 95 11 91 11 87C11 66 32 48 55 48Z"/>
+  </g>
+  <path stroke="#432d29" stroke-width="7" stroke-linecap="round" d="M39 79V85M71 79V85"/>
+</svg>

@@ -230,12 +230,19 @@ def _run_batch(user_id: int, cursor: int, batch: list[dict]) -> list[int]:
             model_span_id=response.usage_span_id,
         )
 
-    if response.finish_reason in {"length", "max_tokens", "max_output_tokens"}:
+    if response.is_truncated:
         raise MemoryExtractionContractError(
             "Lite output was truncated "
             f"(finish_reason={response.finish_reason}, "
             f"completion_tokens={response.completion_tokens}, "
             f"reasoning_tokens={response.reasoning_tokens}); "
+            "extraction cursor was not advanced"
+        )
+    if not response.is_complete:
+        raise MemoryExtractionContractError(
+            "Lite output did not complete normally "
+            f"(finish_status={response.finish_status.value}, "
+            f"finish_reason={response.finish_reason}); "
             "extraction cursor was not advanced"
         )
     candidates = validate_extraction_response(response.content, batch)

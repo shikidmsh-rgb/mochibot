@@ -169,7 +169,7 @@ class WeixinTransport(Transport):
         """Pre-set the owner WeChat ID (used after restart)."""
         self._owner_weixin_id = weixin_id
         log.info("WeChat: owner ID restored (%s): %s", source, weixin_id)
-        from mochi.admin.admin_crypto import decrypt_api_key
+        from mochi.admin.admin_crypto import CryptoError, decrypt_api_key
         from mochi.db import get_skill_config
 
         raw = get_skill_config("_transport:wechat").get("reply_context")
@@ -193,7 +193,11 @@ class WeixinTransport(Transport):
         if not isinstance(encrypted, str):
             log.warning("WeChat: stored reply context has no valid token")
             return
-        token = decrypt_api_key(encrypted)
+        try:
+            token = decrypt_api_key(encrypted)
+        except CryptoError as exc:
+            log.error("WeChat: stored reply context cannot be decrypted: %s", exc)
+            return
         if token:
             self._context_tokens[weixin_id] = token
             log.info("WeChat: reply context restored")
@@ -207,11 +211,19 @@ class WeixinTransport(Transport):
         if self._context_tokens.get(weixin_id) == token:
             return
         if weixin_id == self._owner_weixin_id:
-            from mochi.admin.admin_crypto import encrypt_api_key, is_encrypted
+            from mochi.admin.admin_crypto import CryptoError, encrypt_api_key, is_encrypted
             from mochi.db import set_skill_config
-            encrypted = encrypt_api_key(token)
-            if token and not is_encrypted(encrypted):
-                raise RuntimeError("WeChat reply context encryption is unavailable")
+            if token:
+                try:
+                    encrypted = encrypt_api_key(token)
+                except CryptoError as exc:
+                    raise RuntimeError(
+                        f"WeChat reply context encryption is unavailable: {exc}"
+                    ) from exc
+                if encrypted == token or not is_encrypted(encrypted):
+                    raise RuntimeError("WeChat reply context encryption is unavailable")
+            else:
+                encrypted = ""
             set_skill_config(
                 "_transport:wechat",
                 "reply_context",

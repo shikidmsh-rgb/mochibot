@@ -7,7 +7,7 @@ from urllib.parse import quote, urlsplit
 
 import aiohttp
 
-from mochi.admin.admin_crypto import decrypt_api_key, encrypt_api_key, is_encrypted
+from mochi.admin.admin_crypto import CryptoError, decrypt_api_key, encrypt_api_key, is_encrypted
 from mochi.admin.admin_db import _is_supported_model
 from mochi.db import delete_skill_config, get_skill_config, set_skill_config
 from mochi.transport import ImageAttachment, MAX_IMAGE_BYTES
@@ -60,9 +60,12 @@ def get_image_config(*, include_key: bool = False) -> dict:
     result["configured"] = bool(cfg["model"] and cfg["api_key"])
     result["resolved_protocol"] = resolve_protocol(cfg["protocol"], cfg["base_url"])[0]
     if include_key:
-        result["api_key"] = decrypt_api_key(cfg["api_key"])
+        try:
+            result["api_key"] = decrypt_api_key(cfg["api_key"])
+        except CryptoError as exc:
+            raise ValueError(f"图片模型 Key 无法解密：{exc}") from exc
         if cfg["api_key"] and not result["api_key"]:
-            raise ValueError("图片模型 Key 无法解密，请检查原有 ADMIN_TOKEN。")
+            raise ValueError("图片模型 Key 无法解密，请检查 data/.secret_key。")
     return result
 
 
@@ -80,11 +83,15 @@ def save_image_config(protocol: str, base_url: str, model: str, api_key: str) ->
             raise ValueError("更换接口地址或协议时请重新填写 Key，避免把原有凭据发给其他服务。")
         encrypted = old.get("api_key", "")
     else:
-        if not api_key.strip():
+        cleaned = api_key.strip()
+        if not cleaned:
             raise ValueError("请填写图片生成 API Key。")
-        encrypted = encrypt_api_key(api_key.strip())
-        if not is_encrypted(encrypted):
-            raise ValueError("Key 加密失败，未保存。请检查 ADMIN_TOKEN 和 cryptography。")
+        try:
+            encrypted = encrypt_api_key(cleaned)
+        except CryptoError as exc:
+            raise ValueError(f"Key 加密失败，未保存：{exc}") from exc
+        if encrypted == cleaned or not is_encrypted(encrypted):
+            raise ValueError("Key 加密失败，未保存。请检查 data/.secret_key 和 cryptography。")
     if not encrypted:
         raise ValueError("尚无可保留的 Key，请填写 API Key。")
     set_skill_config(_CONFIG_SCOPE, "config", json.dumps({

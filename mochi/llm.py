@@ -14,9 +14,11 @@ import base64
 import logging
 import math
 import re
+import uuid
 from abc import ABC, abstractmethod
 from copy import deepcopy
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Any, NotRequired, TypedDict
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -71,6 +73,137 @@ class ToolCallDict(TypedDict):
     extra_content: NotRequired[dict]
 
 
+class FinishStatus(str, Enum):
+    """Normalized terminal outcome across all LLM provider protocols."""
+
+    COMPLETE = "complete"
+    TOOL_CALLS = "tool_calls"
+    TRUNCATED = "truncated"
+    BLOCKED = "blocked"
+    INCOMPLETE = "incomplete"
+    UNKNOWN = "unknown"
+
+
+_GEMINI_BLOCKED_FINISH_REASONS = frozenset({
+    "SAFETY",
+    "RECITATION",
+    "BLOCKLIST",
+    "PROHIBITED_CONTENT",
+    "SPII",
+    "IMAGE_SAFETY",
+    "IMAGE_PROHIBITED_CONTENT",
+    "IMAGE_RECITATION",
+    "LANGUAGE",
+})
+_GEMINI_INCOMPLETE_FINISH_REASONS = frozenset({
+    "",
+    "FINISH_REASON_UNSPECIFIED",
+    "MALFORMED_FUNCTION_CALL",
+    "UNEXPECTED_TOOL_CALL",
+    "TOO_MANY_TOOL_CALLS",
+    "NO_IMAGE",
+    "IMAGE_OTHER",
+    "OTHER",
+})
+
+
+def _openai_finish_status(raw_reason: str, *, has_tool_calls: bool) -> FinishStatus:
+    if raw_reason == "stop":
+        return FinishStatus.COMPLETE
+    if raw_reason == "tool_calls":
+        return FinishStatus.TOOL_CALLS if has_tool_calls else FinishStatus.INCOMPLETE
+    if raw_reason == "length":
+        return FinishStatus.TRUNCATED
+    if raw_reason == "content_filter":
+        return FinishStatus.BLOCKED
+    if raw_reason == "":
+        return FinishStatus.INCOMPLETE
+    return FinishStatus.UNKNOWN
+
+
+def _responses_finish_status(
+    status: str,
+    incomplete_reason: str | None,
+    *,
+    has_tool_calls: bool,
+    items_complete: bool,
+) -> FinishStatus:
+    if status == "completed" and items_complete:
+        return FinishStatus.TOOL_CALLS if has_tool_calls else FinishStatus.COMPLETE
+    if incomplete_reason == "max_output_tokens":
+        return FinishStatus.TRUNCATED
+    if incomplete_reason == "content_filter":
+        return FinishStatus.BLOCKED
+    if status in {"incomplete", ""}:
+        return FinishStatus.INCOMPLETE
+    return FinishStatus.UNKNOWN
+
+
+def _anthropic_finish_status(raw_reason: str, *, has_tool_calls: bool) -> FinishStatus:
+    if raw_reason in {"end_turn", "stop_sequence"}:
+        return FinishStatus.COMPLETE
+    if raw_reason == "tool_use":
+        return FinishStatus.TOOL_CALLS if has_tool_calls else FinishStatus.INCOMPLETE
+    if raw_reason == "max_tokens":
+        return FinishStatus.TRUNCATED
+    if raw_reason == "refusal":
+        return FinishStatus.BLOCKED
+    if raw_reason in {"", "pause_turn"}:
+        return FinishStatus.INCOMPLETE
+    return FinishStatus.UNKNOWN
+
+
+def _gemini_finish_status(
+    raw_reason: str,
+    *,
+    has_tool_calls: bool,
+    has_partial_call: bool,
+    blocked_prompt: bool = False,
+) -> FinishStatus:
+    if blocked_prompt:
+        return FinishStatus.BLOCKED
+    if has_partial_call:
+        return FinishStatus.INCOMPLETE
+    if raw_reason == "STOP":
+        return FinishStatus.TOOL_CALLS if has_tool_calls else FinishStatus.COMPLETE
+    if raw_reason == "TOOL_CALLS":
+        return FinishStatus.TOOL_CALLS if has_tool_calls else FinishStatus.INCOMPLETE
+    if raw_reason == "MAX_TOKENS":
+        return FinishStatus.TRUNCATED
+    if raw_reason in _GEMINI_BLOCKED_FINISH_REASONS:
+        return FinishStatus.BLOCKED
+    if raw_reason in _GEMINI_INCOMPLETE_FINISH_REASONS:
+        return FinishStatus.INCOMPLETE
+    return FinishStatus.UNKNOWN
+
+
+def _infer_finish_status(
+    raw_reason: str,
+    *,
+    has_tool_calls: bool,
+    tool_calls_complete: bool,
+) -> FinishStatus:
+    """Fallback normalization for direct LLMResponse construction (e.g. mocks)."""
+    reason = raw_reason or ""
+    if reason in {"stop", "end_turn", "completed", "stop_sequence", "STOP"}:
+        if has_tool_calls:
+            return FinishStatus.TOOL_CALLS if tool_calls_complete else FinishStatus.INCOMPLETE
+        return FinishStatus.COMPLETE
+    if reason in {"tool_calls", "tool_use", "TOOL_CALLS"}:
+        return (
+            FinishStatus.TOOL_CALLS
+            if has_tool_calls and tool_calls_complete
+            else FinishStatus.INCOMPLETE
+        )
+    if reason in {"length", "max_tokens", "max_output_tokens", "MAX_TOKENS"}:
+        return FinishStatus.TRUNCATED
+    if reason in {"content_filter", "refusal"} or reason in _GEMINI_BLOCKED_FINISH_REASONS:
+        return FinishStatus.BLOCKED
+    if reason in {"", "incomplete", "error", "failed", "cancelled", "pause_turn"} or reason in _GEMINI_INCOMPLETE_FINISH_REASONS:
+        return FinishStatus.INCOMPLETE
+    return FinishStatus.UNKNOWN
+
+
 @dataclass
 class LLMResponse:
     """Unified response from any LLM provider."""
@@ -82,6 +215,7 @@ class LLMResponse:
     total_tokens: int = 0
     model: str = ""
     finish_reason: str = ""
+    finish_status: FinishStatus | None = None
     tool_calls_complete: bool = False
     # None = SDK didn't report (legacy SDK / non-reasoning model / non-OpenAI
     # provider). 0 = model explicitly reported zero. The distinction matters
@@ -92,6 +226,22 @@ class LLMResponse:
     reasoning_source: str = ""
     response_items: list[dict] = field(default_factory=list)
     usage_span_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.finish_status is None:
+            self.finish_status = _infer_finish_status(
+                self.finish_reason,
+                has_tool_calls=bool(self.tool_calls),
+                tool_calls_complete=self.tool_calls_complete,
+            )
+
+    @property
+    def is_complete(self) -> bool:
+        return self.finish_status == FinishStatus.COMPLETE
+
+    @property
+    def is_truncated(self) -> bool:
+        return self.finish_status == FinishStatus.TRUNCATED
 
 
 @dataclass(frozen=True)
@@ -153,7 +303,8 @@ class LLMProvider(ABC):
              temperature: float | None = None, max_tokens: int = 2048,
              json_mode: bool = False, *, thinking: bool | None = None,
              main_turn: ResponsesTurn | AnthropicTurn | None = None,
-             timeout_seconds: float | None = None) -> LLMResponse:
+             timeout_seconds: float | None = None,
+             allow_tools: bool = True) -> LLMResponse:
         """Send a chat completion request.
 
         json_mode=True asks the provider to return strict JSON. Each provider
@@ -271,7 +422,11 @@ def _parse_openai_tool_calls(choice) -> list[ToolCallDict]:
                 parsed_args = None
                 argument_error = "arguments were not valid JSON"
             else:
-                argument_error = None
+                if isinstance(parsed_args, dict):
+                    argument_error = None
+                else:
+                    parsed_args = None
+                    argument_error = "arguments were not an object"
             entry: ToolCallDict = {
                 "id": tc.id,
                 "name": tc.function.name,
@@ -308,6 +463,8 @@ def _openai_response(choice, usage, model: str, tool_calls: list[ToolCallDict]) 
         if cached is None:
             c = getattr(usage, "prompt_cache_hit_tokens", None)
             cached = int(c) if c is not None else None
+    raw_finish = choice.finish_reason or ""
+    finish_status = _openai_finish_status(raw_finish, has_tool_calls=bool(tool_calls))
     return LLMResponse(
         content=choice.message.content or "",
         reasoning_content=getattr(choice.message, "reasoning_content", "") or "",
@@ -316,8 +473,9 @@ def _openai_response(choice, usage, model: str, tool_calls: list[ToolCallDict]) 
         completion_tokens=usage.completion_tokens if usage else 0,
         total_tokens=usage.total_tokens if usage else 0,
         model=model,
-        finish_reason=choice.finish_reason or "",
-        tool_calls_complete=choice.finish_reason == "tool_calls",
+        finish_reason=raw_finish,
+        finish_status=finish_status,
+        tool_calls_complete=finish_status == FinishStatus.TOOL_CALLS,
         reasoning_tokens=reasoning,
         cached_prompt_tokens=cached,
         cache_write_tokens=cache_write,
@@ -438,7 +596,11 @@ def _responses_result(resp, model: str, source: str) -> LLMResponse:
                 arguments = None
                 argument_error = "arguments were not valid JSON"
             else:
-                argument_error = None
+                if isinstance(arguments, dict):
+                    argument_error = None
+                else:
+                    arguments = None
+                    argument_error = "arguments were not an object"
             tool_calls.append({
                 "id": item.call_id,
                 "name": item.name,
@@ -448,24 +610,34 @@ def _responses_result(resp, model: str, source: str) -> LLMResponse:
             if getattr(item, "status", None) not in (None, "completed"):
                 calls_complete = False
 
-    if not calls_complete and not tool_calls:
-        raise ValueError(f"Responses API returned incomplete output: {resp.incomplete_details}")
-
     usage = resp.usage
     input_details = getattr(usage, "input_tokens_details", None)
     output_details = getattr(usage, "output_tokens_details", None)
+    incomplete_details = getattr(resp, "incomplete_details", None)
+    incomplete_reason = (
+        incomplete_details.get("reason")
+        if isinstance(incomplete_details, dict)
+        else getattr(incomplete_details, "reason", None)
+    )
+    finish_status = _responses_finish_status(
+        resp.status or "",
+        incomplete_reason,
+        has_tool_calls=bool(tool_calls),
+        items_complete=calls_complete,
+    )
     return LLMResponse(
         content="".join(content),
         reasoning_content=json.dumps(reasoning_items) if reasoning_items else "",
         reasoning_source=source,
         response_items=response_items,
         tool_calls=tool_calls,
-        tool_calls_complete=calls_complete,
+        tool_calls_complete=finish_status == FinishStatus.TOOL_CALLS,
         prompt_tokens=usage.input_tokens if usage else 0,
         completion_tokens=usage.output_tokens if usage else 0,
         total_tokens=usage.total_tokens if usage else 0,
         model=model,
-        finish_reason=resp.status,
+        finish_reason=resp.status or "",
+        finish_status=finish_status,
         reasoning_tokens=getattr(output_details, "reasoning_tokens", None),
         cached_prompt_tokens=getattr(input_details, "cached_tokens", None),
         cache_write_tokens=getattr(input_details, "cache_write_tokens", None),
@@ -551,7 +723,8 @@ class _OpenAICompatChat:
     def _do_chat(self, client, model: str, messages: list[dict],
                  tools: list[dict] | None, temperature: float | None,
                  max_tokens: int, json_mode: bool = False,
-                 *, thinking: bool | None = None, receipt: dict | None = None) -> Any:
+                 *, thinking: bool | None = None, receipt: dict | None = None,
+                 allow_tools: bool = True) -> Any:
         """Call chat.completions.create with auto-negotiation."""
         from openai import BadRequestError
 
@@ -563,7 +736,7 @@ class _OpenAICompatChat:
         kwargs: dict = {"model": model, "messages": request_messages}
         if tools:
             kwargs["tools"] = tools
-            kwargs["tool_choice"] = "auto"
+            kwargs["tool_choice"] = "auto" if allow_tools else "none"
 
         # --- max tokens parameter ---
         if self._use_max_completion_tokens is None:
@@ -651,6 +824,7 @@ class OpenAIProvider(_OpenAICompatChat, LLMProvider):
         self._model = model
         self._api_protocol = api_protocol
         self._base_url = base_url
+        self.native_options = NativeOptions.from_dict(None, api_protocol=api_protocol)
         self._use_max_completion_tokens = None
         self._requires_reasoning_placeholders = False
         self._init_caps_from_cache(model, base_url)
@@ -689,7 +863,8 @@ class OpenAIProvider(_OpenAICompatChat, LLMProvider):
              temperature: float | None = None, max_tokens: int = 2048,
              json_mode: bool = False, *, thinking: bool | None = None,
              main_turn: ResponsesTurn | AnthropicTurn | None = None,
-             timeout_seconds: float | None = None) -> LLMResponse:
+             timeout_seconds: float | None = None,
+             allow_tools: bool = True) -> LLMResponse:
         if thinking is not None and not self.supports_thinking_control:
             raise ValueError("This provider does not support per-request thinking control")
         if main_turn is not None and (
@@ -708,12 +883,14 @@ class OpenAIProvider(_OpenAICompatChat, LLMProvider):
             }
             if main_turn is not None:
                 kwargs.pop("input")
-                kwargs.update(main_turn.request(messages, tools))
+                kwargs.update(main_turn.request(messages, tools, allow_tools=allow_tools))
             from mochi import config
             if config.REASONING_EFFORT:
                 kwargs["reasoning"] = {"effort": config.REASONING_EFFORT}
             if tools and main_turn is None:
                 kwargs["tools"] = _responses_tools(tools)
+                if not allow_tools:
+                    kwargs["tool_choice"] = "none"
             if temperature is not None:
                 kwargs["temperature"] = temperature
             if json_mode:
@@ -733,7 +910,8 @@ class OpenAIProvider(_OpenAICompatChat, LLMProvider):
             return result
         resp = self._do_chat(client, self._model, messages, tools,
                              temperature, max_tokens, json_mode=json_mode,
-                             thinking=thinking, receipt=receipt)
+                             thinking=thinking, receipt=receipt,
+                             allow_tools=allow_tools)
         choice = resp.choices[0]
         response = _openai_response(choice, resp.usage, self._model,
                                     _parse_openai_tool_calls(choice))
@@ -752,6 +930,7 @@ class AnthropicProvider(LLMProvider):
         import anthropic
         register_secret(api_key)
         self._model = model
+        self.native_options = NativeOptions.from_dict(None, api_protocol="messages")
         kwargs = {"base_url": base_url} if base_url else {}
         self._client = anthropic.Anthropic(
             api_key=api_key, max_retries=0, timeout=_HTTP_TIMEOUT, **kwargs,
@@ -764,7 +943,8 @@ class AnthropicProvider(LLMProvider):
              temperature: float | None = None, max_tokens: int = 2048,
              json_mode: bool = False, *, thinking: bool | None = None,
              main_turn: ResponsesTurn | AnthropicTurn | None = None,
-             timeout_seconds: float | None = None) -> LLMResponse:
+             timeout_seconds: float | None = None,
+             allow_tools: bool = True) -> LLMResponse:
         if thinking is not None:
             raise ValueError("This provider does not support per-request thinking control")
         if main_turn is not None and not isinstance(main_turn, AnthropicTurn):
@@ -792,18 +972,23 @@ class AnthropicProvider(LLMProvider):
         if temperature is not None:
             kwargs["temperature"] = temperature
         if main_turn is not None:
-            kwargs.update(main_turn.request(messages, tools))
-        elif system_msg:
+            kwargs.update(main_turn.request(messages, tools, allow_tools=allow_tools))
+        elif system_msg.strip():
             from mochi.runtime_trace import joined_system_token_source
-            joined_system_token_source(messages, system_msg.strip())
-            kwargs["system"] = [{
+            system_text = system_msg.strip()
+            joined_system_token_source(messages, system_text)
+            system_block: dict[str, Any] = {
                 "type": "text",
-                "text": system_msg.strip(),
-                "cache_control": {"type": "ephemeral"},
-            }]
+                "text": system_text,
+            }
+            if self.native_options.explicit_cache:
+                system_block["cache_control"] = {"type": "ephemeral"}
+            kwargs["system"] = [system_block]
         if tools and main_turn is None:
             # Convert OpenAI tool format to Anthropic format
             kwargs["tools"] = self._convert_tools(tools)
+            if not allow_tools:
+                kwargs["tool_choice"] = {"type": "none"}
 
         receipt: dict = {}
         resp = sdk_call(
@@ -848,6 +1033,8 @@ class AnthropicProvider(LLMProvider):
             cached = int(cache_read) if cache_read is not None else None
             cache_write = int(cache_create) if cache_create is not None else None
 
+        raw_stop = resp.stop_reason or ""
+        finish_status = _anthropic_finish_status(raw_stop, has_tool_calls=bool(tool_calls))
         return LLMResponse(
             content=content,
             response_items=[block.model_dump(exclude_none=True) for block in resp.content],
@@ -856,8 +1043,9 @@ class AnthropicProvider(LLMProvider):
             completion_tokens=usage.output_tokens if usage else 0,
             total_tokens=(usage.input_tokens + usage.output_tokens) if usage else 0,
             model=self._model,
-            finish_reason=resp.stop_reason or "",
-            tool_calls_complete=resp.stop_reason == "tool_use",
+            finish_reason=raw_stop,
+            finish_status=finish_status,
+            tool_calls_complete=finish_status == FinishStatus.TOOL_CALLS,
             # Anthropic doesn't separately report thinking-token usage; it's
             # bundled into output_tokens. Leave None to preserve the P1-2
             # semantic (None = not reported by SDK).
@@ -1074,7 +1262,8 @@ class GeminiProvider(LLMProvider):
              temperature: float | None = None, max_tokens: int = 2048,
              json_mode: bool = False, *, thinking: bool | None = None,
              main_turn: ResponsesTurn | AnthropicTurn | None = None,
-             timeout_seconds: float | None = None) -> LLMResponse:
+             timeout_seconds: float | None = None,
+             allow_tools: bool = True) -> LLMResponse:
         if main_turn is not None:
             raise ValueError("This provider does not support OpenAI/Anthropic native payloads")
         if timeout_seconds is not None and (
@@ -1104,6 +1293,8 @@ class GeminiProvider(LLMProvider):
 
         if tools:
             payload["tools"] = self._convert_tools(tools)
+            if not allow_tools:
+                payload["toolConfig"] = {"functionCallingConfig": {"mode": "NONE"}}
 
         gen_config: dict[str, Any] = {"maxOutputTokens": max_tokens}
         thinking_cfg = self._thinking_config(thinking)
@@ -1203,6 +1394,7 @@ class GeminiProvider(LLMProvider):
         text_parts: list[str] = []
         reasoning_parts: list[str] = []
         tool_calls: list[ToolCallDict] = []
+        has_partial_call = False
         fc_index = 0
         for part in raw_parts:
             if not isinstance(part, dict):
@@ -1215,20 +1407,25 @@ class GeminiProvider(LLMProvider):
                 text_parts.append(part["text"])
             fc = part.get("functionCall")
             if isinstance(fc, dict):
-                fc_name = fc.get("name", "")
-                fc_id = fc.get("id") or f"gemini_call_{fc_index}"
+                raw_name = fc.get("name")
+                fc_name = raw_name if isinstance(raw_name, str) else ""
+                fc_id = fc.get("id") or f"gemini_call_{fc_index}_{uuid.uuid4().hex[:8]}"
                 fc_index += 1
-                args = fc.get("args")
-                if args is None:
-                    args = {}
-                if isinstance(args, dict):
+                if fc.get("willContinue") is True or bool(fc.get("partialArgs")):
+                    has_partial_call = True
+                if "args" not in fc:
+                    # Gemini protobuf JSON omits empty Struct fields on no-arg tools.
+                    args: object = {}
+                    argument_error: str | None = None
+                elif isinstance(fc["args"], dict):
+                    args = fc["args"]
                     argument_error = None
                 else:
                     args = None
                     argument_error = "arguments were not an object"
                 tool_calls.append({
                     "id": str(fc_id),
-                    "name": str(fc_name),
+                    "name": fc_name,
                     "arguments": args,
                     "argument_error": argument_error,
                 })
@@ -1237,9 +1434,27 @@ class GeminiProvider(LLMProvider):
         if json_mode and content:
             content = extract_json(content)
 
+        prompt_feedback = (
+            data.get("promptFeedback")
+            if isinstance(data.get("promptFeedback"), dict)
+            else {}
+        )
+        block_reason = str(prompt_feedback.get("blockReason") or "")
         finish_reason = str(candidate.get("finishReason") or "")
-        # Gemini uses finishReason="STOP" even when returning functionCall parts.
-        tool_calls_complete = bool(tool_calls) and finish_reason in ("STOP", "TOOL_CALLS", "")
+        blocked_prompt = False
+        if not finish_reason and not candidates and block_reason:
+            finish_reason = block_reason
+            blocked_prompt = True
+
+        finish_status = _gemini_finish_status(
+            finish_reason,
+            has_tool_calls=bool(tool_calls),
+            has_partial_call=has_partial_call,
+            blocked_prompt=blocked_prompt,
+        )
+        # Gemini uses finishReason="STOP" even when returning functionCall parts,
+        # but a missing/unknown/truncated finishReason must never execute tools.
+        tool_calls_complete = finish_status == FinishStatus.TOOL_CALLS
 
         usage = data.get("usageMetadata") if isinstance(data.get("usageMetadata"), dict) else {}
         prompt_tokens = int(usage.get("promptTokenCount") or 0)
@@ -1261,6 +1476,7 @@ class GeminiProvider(LLMProvider):
             total_tokens=total_tokens,
             model=self._model,
             finish_reason=finish_reason,
+            finish_status=finish_status,
             tool_calls_complete=tool_calls_complete,
             reasoning_tokens=reasoning_tokens,
             cached_prompt_tokens=cached_prompt_tokens,

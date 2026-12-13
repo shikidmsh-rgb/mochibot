@@ -8,40 +8,13 @@ Usage:
 import argparse
 import asyncio
 import logging
-import os
-import secrets
 import sys
 import webbrowser
-
-
-def _admin_browser_url(host: str, port: int, token: str | None) -> str:
-    url = f"http://{host}:{port}"
-    return f"{url}?token={token}" if token else url
 
 
 def _admin_log_url(host: str, port: int) -> str:
     """Return the credential-free URL that is safe to write to logs."""
     return f"http://{host}:{port}"
-
-
-def _ensure_admin_token(log) -> str:
-    """Ensure ADMIN_TOKEN is set. Auto-generate if missing."""
-    from mochi.admin.admin_env import read_env_value, _bootstrap_write_env
-    import mochi.config as config_module
-
-    token = config_module.ADMIN_TOKEN or read_env_value("ADMIN_TOKEN")
-    if token:
-        os.environ["ADMIN_TOKEN"] = token
-        config_module.ADMIN_TOKEN = token
-        log.info("Using existing ADMIN_TOKEN")
-        return token
-
-    token = secrets.token_urlsafe(32)
-    _bootstrap_write_env("ADMIN_TOKEN", token)
-    os.environ["ADMIN_TOKEN"] = token
-    config_module.ADMIN_TOKEN = token
-    log.info("Generated new ADMIN_TOKEN (saved to .env)")
-    return token
 
 
 def main():
@@ -67,7 +40,9 @@ def main():
         log.critical("Admin portal requires: pip install fastapi uvicorn")
         sys.exit(1)
 
-    from mochi.config import ADMIN_PORT, ADMIN_BIND
+    from mochi.config import ADMIN_PORT, ADMIN_BIND, ADMIN_TOKEN
+    from mochi.db import init_db
+    from mochi.admin.admin_crypto import CryptoError, init_crypto
 
     parser = argparse.ArgumentParser(description="MochiBot Admin Portal")
     parser.add_argument("--port", type=int, default=ADMIN_PORT)
@@ -76,27 +51,41 @@ def main():
                         help="Don't auto-open browser on startup")
     args = parser.parse_args()
 
+    init_db()
+    try:
+        init_crypto()
+    except CryptoError as exc:
+        log.critical("Encryption initialization failed: %s", exc)
+        sys.exit(1)
+
     _LOCALHOST = {"127.0.0.1", "localhost", "::1"}
 
-    # Only require token for non-localhost binds
-    token = None
     if args.bind not in _LOCALHOST:
-        token = _ensure_admin_token(log)
-        log.warning(
-            "=" * 60 + "\n"
-            "  Binding to %s (network-accessible)\n"
-            "  Remote access requires ADMIN_TOKEN.\n"
-            "  Consider using SSH tunnel instead:\n"
-            "    ssh -L %d:localhost:%d user@this-server\n" +
-            "=" * 60, args.bind, args.port, args.port
-        )
+        if ADMIN_TOKEN:
+            log.warning(
+                "=" * 60 + "\n"
+                "  Binding to %s (network-accessible)\n"
+                "  Remote access requires the configured ADMIN_TOKEN.\n"
+                "  Consider using an SSH tunnel instead:\n"
+                "    ssh -L %d:127.0.0.1:%d user@this-server\n" +
+                "=" * 60, args.bind, args.port, args.port
+            )
+        else:
+            log.warning(
+                "=" * 60 + "\n"
+                "  Binding to %s without ADMIN_TOKEN.\n"
+                "  Non-localhost requests will be rejected (HTTP 403).\n"
+                "  Set ADMIN_TOKEN in .env for remote access, or use an SSH tunnel:\n"
+                "    ssh -L %d:127.0.0.1:%d user@this-server\n" +
+                "=" * 60, args.bind, args.port, args.port
+            )
 
     from mochi.admin.admin_server import app
 
     # For local browser, use localhost even when binding to 0.0.0.0
-    browser_host = "127.0.0.1" if args.bind == "0.0.0.0" else args.bind
-    url = _admin_browser_url(browser_host, args.port, token)
-    log.info("Admin portal: %s", _admin_log_url(browser_host, args.port))
+    browser_host = "127.0.0.1" if args.bind in {"0.0.0.0", "::"} else args.bind
+    url = _admin_log_url(browser_host, args.port)
+    log.info("Admin portal: %s", url)
 
     if not args.no_browser:
         webbrowser.open(url)

@@ -206,11 +206,13 @@ def code_version() -> dict:
     try:
         result["commit"] = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=root, text=True,
+            encoding="utf-8", errors="replace",
             stderr=subprocess.DEVNULL, timeout=3,
         ).strip()
         result["tracked_changes"] = bool(subprocess.check_output(
             ["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=no"],
-            cwd=root, text=True, stderr=subprocess.DEVNULL, timeout=3,
+            cwd=root, text=True, encoding="utf-8", errors="replace",
+            stderr=subprocess.DEVNULL, timeout=3,
         ).strip())
     except (OSError, subprocess.SubprocessError):
         log.warning("Runtime trace could not identify the Git checkout")

@@ -127,8 +127,14 @@ async def main():
     log.info("MochiBot starting up...")
     log.info("=" * 50)
 
-    # 0. Database (before config validation — tier models live in DB)
+    # 0. Database & encryption key (before config validation or .env seeding)
     init_db()
+    from mochi.admin.admin_crypto import CryptoError, init_crypto
+    try:
+        init_crypto()
+    except CryptoError as exc:
+        log.critical("Encryption initialization failed: %s", exc)
+        raise SystemExit(1) from exc
     from mochi.runtime_trace import initialize_process
     initialize_process()
     from mochi.db import recover_interrupted_scheduled_runs

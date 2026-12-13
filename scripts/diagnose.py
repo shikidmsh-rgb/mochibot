@@ -52,18 +52,48 @@ def bounded_limit(value: str) -> int:
 
 def load_export_secrets() -> None:
     """Use existing encrypted credentials only for redaction; never load clients."""
-    from mochi.admin.admin_crypto import decrypt_api_key, is_encrypted
+    from mochi.admin.admin_crypto import CryptoError, init_crypto, is_encrypted
 
+    values: list[str] = []
     with closing(trace.read_connection()) as conn:
-        values = [
-            row[0] for row in conn.execute("SELECT api_key FROM model_registry WHERE api_key!=''")
-        ]
         values.extend(
-            row[0] for row in conn.execute("SELECT value FROM skill_config")
-            if is_encrypted(row[0])
+            row[0] for row in conn.execute("SELECT api_key FROM model_registry WHERE api_key!=''")
         )
+        for skill_name, key, raw in conn.execute("SELECT skill_name, key, value FROM skill_config"):
+            if not isinstance(raw, str) or not raw:
+                continue
+            if is_encrypted(raw):
+                values.append(raw)
+            elif skill_name == "_image_generation" and key == "config":
+                try:
+                    cfg = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(cfg, dict) and isinstance(cfg.get("api_key"), str) and cfg["api_key"]:
+                    values.append(cfg["api_key"])
+            elif skill_name == "_transport:wechat" and key == "reply_context":
+                try:
+                    saved = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(saved, dict) and isinstance(saved.get("token"), str) and saved["token"]:
+                    values.append(saved["token"])
+    if not values:
+        return
+    fernet = None
+    if any(is_encrypted(v) for v in values):
+        try:
+            fernet = init_crypto(persist=False)
+        except CryptoError as exc:
+            raise ValueError("Cannot load credential redactions; export was not created.") from exc
     for value in values:
-        decoded = decrypt_api_key(value)
+        try:
+            decoded = (
+                fernet.decrypt(value.encode("ascii")).decode("utf-8")
+                if is_encrypted(value) and fernet is not None else value
+            )
+        except Exception as exc:
+            raise ValueError("Cannot load credential redactions; export was not created.") from exc
         if value and not decoded:
             raise ValueError("Cannot load credential redactions; export was not created.")
         trace.register_secret(decoded)

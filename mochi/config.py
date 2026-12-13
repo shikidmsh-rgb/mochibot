@@ -411,7 +411,7 @@ TG_PHOTO_READ_TIMEOUT_S = max(1.0, _env_float("TG_PHOTO_READ_TIMEOUT_S", 20.0))
 ADMIN_ENABLED = _env_bool("ADMIN_ENABLED", True)
 ADMIN_PORT = _env_int("ADMIN_PORT", 8080)
 ADMIN_BIND = _env("ADMIN_BIND", "127.0.0.1")   # default localhost-only; set 0.0.0.0 for remote access
-ADMIN_TOKEN = _env("ADMIN_TOKEN")               # encryption root for credentials and pending owner inputs
+ADMIN_TOKEN = _env("ADMIN_TOKEN")               # optional; required only for non-localhost admin access
 LOG_LEVEL = _env("LOG_LEVEL", "INFO")            # DEBUG, INFO, WARNING, ERROR, CRITICAL
 
 
@@ -430,20 +430,17 @@ def validate_config() -> str:
         )
 
     # Normal runtime requires explicit Main and Lite assignments.
+    from mochi.admin.admin_crypto import CryptoError
     has_required_models = False
     try:
         from mochi.admin.admin_db import are_required_tiers_ready
         has_required_models = are_required_tiers_ready()
+    except CryptoError:
+        raise
     except Exception:
         pass  # DB not initialized yet or admin_db unavailable
 
     has_transport = bool(TELEGRAM_BOT_TOKEN) or WEIXIN_ENABLED
-    if has_transport and not ADMIN_TOKEN:
-        _log.error(
-            "Owner chat requires ADMIN_TOKEN for encrypted pending input. "
-            "Only the admin portal will start; preserve any existing encryption root."
-        )
-        return "admin_only"
     mode = "ok"
 
     if has_transport and not has_required_models:

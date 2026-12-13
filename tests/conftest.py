@@ -10,7 +10,7 @@ import pytest
 def isolated_state(tmp_path, monkeypatch):
     from mochi import config, core_store, db, heartbeat, heartbeat_runtime, mochi_files_store, skills
     from mochi import reminder_timer, tool_policy, turn_tool_policy
-    from mochi.admin import admin_db
+    from mochi.admin import admin_crypto, admin_db
     from mochi.diary import diary
     from mochi.extensions import store
 
@@ -19,9 +19,12 @@ def isolated_state(tmp_path, monkeypatch):
         "TOOL_ROUTER_ENABLED": False, "TOOL_ESCALATION_ENABLED": True,
         "TOOL_LOOP_MAX_ROUNDS": 5, "FREE_TIME_ENABLED": True,
         "BEDTIME_ENTRY_ENABLED": True, "WEEKLY_MAINTENANCE_ENABLED": True,
+        "ADMIN_TOKEN": "",
     }.items():
         monkeypatch.setattr(config, key, value)
+    monkeypatch.delenv("ADMIN_TOKEN", raising=False)
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "mochi.db")
+    admin_crypto.reset_crypto_cache()
     monkeypatch.setattr(db, "TZ", timezone.utc)
     monkeypatch.setattr(heartbeat_runtime, "TZ", timezone.utc)
     monkeypatch.setattr(core_store, "DATA_DIR", tmp_path / "core")

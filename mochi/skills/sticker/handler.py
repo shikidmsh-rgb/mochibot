@@ -34,6 +34,8 @@ async def generate_sticker_tags(emoji: str, set_name: str, caption: str) -> str:
             max_tokens=150,
         )
 
+        if not response.is_complete:
+            return emoji or "sticker"
         tags = (response.content or "").strip()
         tags = tags.strip("\"'[]()").strip()
         return tags if tags else (emoji or "sticker")
@@ -153,7 +155,8 @@ class StickerSkill(Skill):
                  mood, file_id, chosen.get("tags", ""))
 
         return SkillResult(
-            output=f"[STICKER:{file_id}] Sticker queued. You MUST also write a text reply to accompany it."
+            output="Sticker queued. You MUST also write a text reply to accompany it.",
+            stickers=[file_id],
         )
 
     @staticmethod

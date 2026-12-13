@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## v1.1.0
+
+- Mochi 换上了三色团子新头像。本地新安装不用再填 `ADMIN_TOKEN`。
+- 支持 Gemini 原生接口，Telegram 也能收 Mochi 画的图了。
+- 作息可以跨午夜。当天没聊天，就跳过睡前整理。
+
+**老用户升级时请保留原来的 `.env` 和 `ADMIN_TOKEN`。** 首次启动会自动迁移密钥。以后备份整个 `data/`，别漏掉隐藏文件 `.secret_key`。
 
 ## v1.0.25
 

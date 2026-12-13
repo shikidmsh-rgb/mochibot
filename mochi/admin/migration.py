@@ -327,6 +327,8 @@ def _run_extract(job_id: str, session_id: str, model_name: str,
         ]
         response = client.chat(messages, temperature=0.2, max_tokens=4096,
                                json_mode=True)
+        if not response.is_complete:
+            raise ValueError(f"记忆提取未完成（{response.finish_status.value}），请重试。")
         # Provider layer enforces JSON output (response_format /
         # response_mime_type) and strips markdown fences for json_mode=True.
         # JSONDecodeError surfaces to the outer except below as a job error.

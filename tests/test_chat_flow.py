@@ -4,7 +4,6 @@ import json
 import pytest
 
 from mochi import config, conversation, db
-from mochi.admin import admin_crypto
 from mochi.ai_client import chat
 from mochi.core_store import read_core, replace_core
 from mochi.main_runtime import MainRuntimeEntry
@@ -41,8 +40,6 @@ def _receipt_facts(messages):
 
 @pytest.mark.asyncio
 async def test_delivery_history_becomes_background_for_the_next_activation(mock_llm_factory, monkeypatch):
-    monkeypatch.setenv("ADMIN_TOKEN", "local-chat-workflow-key")
-    monkeypatch.setattr(admin_crypto, "_fernet_instance", None)
     monkeypatch.setattr(conversation, "_owners", {})
     monkeypatch.setattr(conversation, "_adapters", {})
     monkeypatch.setattr(conversation, "_closing", False)
@@ -200,10 +197,13 @@ async def test_only_authorized_complete_tool_calls_reach_execution(mock_llm_fact
         incomplete,
         make_response("Finished."),
     ])
-    await chat(IncomingMessage(
+    result = await chat(IncomingMessage(
         user_id=1, channel_id=1, transport="fake", text="Read your Core.",
         owner_authorized=True,
     ))
+    rejected = [item for item in result.tool_audit if item["status"] == "rejected"]
+    assert len(rejected) == 5
+    assert all(not item["state_changed"] for item in rejected)
     assert len(client.call_log) == 4
     results = {
         item["tool_call_id"]: json.loads(item["content"])

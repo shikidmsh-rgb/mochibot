@@ -385,7 +385,7 @@ def _write_skill_switch(name: str, enabled: bool) -> bool:
 
 
 def _write_skill_value(name: str, key: str, value: str | None, *, reset: bool) -> bool:
-    from mochi.admin.admin_crypto import encrypt_api_key, is_encrypted
+    from mochi.admin.admin_crypto import CryptoError, encrypt_api_key, is_encrypted
     from mochi.db import delete_skill_config, get_skill_config, set_skill_config
     from mochi.skills import get_skill_configuration, refresh_skill_configuration
 
@@ -407,8 +407,14 @@ def _write_skill_value(name: str, key: str, value: str | None, *, reset: bool) -
             raise SettingsError("invalid_setting_value", f"配置值不符合类型或范围：skills.{name}.config.{key}。") from exc
         stored = value
         if field.secret and value:
-            stored = encrypt_api_key(value)
-            if not is_encrypted(stored):
+            try:
+                stored = encrypt_api_key(value)
+            except CryptoError as exc:
+                raise SettingsError(
+                    "secret_encryption_failed",
+                    f"凭据无法安全保存，未写入；{exc}",
+                ) from exc
+            if stored == value or not is_encrypted(stored):
                 raise SettingsError(
                     "secret_encryption_failed", "凭据无法安全保存，未写入；需要用户检查加密配置。",
                 )

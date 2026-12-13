@@ -9,8 +9,6 @@ from mochi.tool_execution import model_result_for, serialized_arguments
 
 @pytest.mark.asyncio
 async def test_secret_settings_require_authority_and_never_fall_back_to_plaintext(monkeypatch):
-    monkeypatch.setenv("ADMIN_TOKEN", "isolated-test-encryption-root")
-    monkeypatch.setattr(admin_crypto, "_fernet_instance", None)
     secret = "isolated-test-secret"
     args = {"action": "set", "id": "skills.web_search.config.BAIDU_API_KEY", "value": secret}
     context = SkillContext(
@@ -25,12 +23,22 @@ async def test_secret_settings_require_authority_and_never_fall_back_to_plaintex
     assert saved.success and saved.state_changed
     ciphertext = db.get_skill_config("web_search")["BAIDU_API_KEY"]
     assert ciphertext != secret and admin_crypto.decrypt_api_key(ciphertext) == secret
+    with pytest.raises(admin_crypto.CryptoError):
+        admin_crypto.decrypt_api_key(ciphertext[:-1])
     assert secret not in model_result_for(saved)
     assert secret not in serialized_arguments("manage_settings", args)
     monkeypatch.setattr(admin_crypto, "encrypt_api_key", lambda value: value)
     context.args = {**args, "value": "replacement-secret"}
     rejected = await skill.execute(context)
     assert not rejected.success and rejected.error_code == "secret_encryption_failed"
+    assert db.get_skill_config("web_search")["BAIDU_API_KEY"] == ciphertext
+
+    def _fail_encrypt(_value):
+        raise admin_crypto.CryptoError("simulated encryption failure")
+
+    monkeypatch.setattr(admin_crypto, "encrypt_api_key", _fail_encrypt)
+    rejected_err = await skill.execute(context)
+    assert not rejected_err.success and rejected_err.error_code == "secret_encryption_failed"
     assert db.get_skill_config("web_search")["BAIDU_API_KEY"] == ciphertext
 
 

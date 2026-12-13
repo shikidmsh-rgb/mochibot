@@ -158,19 +158,20 @@ def compose_chat_tools(
 
     seen = {_tool_name(tool) for tool in resident}
     carried: list[dict] = []
-    for tool in skill_registry.get_tools_by_tool_names(
+    for tool in filter_tools(skill_registry.get_tools_by_tool_names(
         carried_names, transport=transport,
-    ):
+    )):
         name = _tool_name(tool)
         if name in seen or skill_registry.get_tool_skill(name) in excluded_skills:
             continue
         seen.add(name)
         carried.append(tool)
-    new = [tool for tool in routed if _tool_name(tool) not in seen]
+    allowed_routed = filter_tools(routed)
+    new = [tool for tool in allowed_routed if _tool_name(tool) not in seen]
     if len(carried) + len(new) > TOOL_SESSION_MAX_EXTRA_TOOLS:
         resident_names = {_tool_name(tool) for tool in resident}
         carried = []
-        new = [tool for tool in routed if _tool_name(tool) not in resident_names]
+        new = [tool for tool in allowed_routed if _tool_name(tool) not in resident_names]
 
     extras = [*carried, *new]
     _session_toolboxes[user_id] = (

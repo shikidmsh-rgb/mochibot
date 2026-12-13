@@ -16,7 +16,9 @@ from mochi.config import (
     MAIN_PROVIDER, MAIN_API_PROTOCOL, MAIN_API_KEY, MAIN_MODEL, MAIN_BASE_URL,
 )
 from mochi.db import _connect
-from mochi.admin.admin_crypto import encrypt_api_key, decrypt_api_key, is_encrypted
+from mochi.admin.admin_crypto import (
+    CryptoError, encrypt_api_key, decrypt_api_key, is_encrypted,
+)
 from mochi.llm import MODEL_PROTOCOL_PROVIDERS
 from mochi.native_payload import NativeOptions
 
@@ -151,10 +153,18 @@ def upsert_model(name: str, provider: str, model: str,
         validate_native_options(provider, api_protocol, options)
         if api_key == __KEEP__:
             api_key = existing["api_key"] if existing else ""
-        else:
-            api_key = encrypt_api_key(api_key)
-            if api_key and not is_encrypted(api_key):
+        elif api_key:
+            try:
+                encrypted = encrypt_api_key(api_key)
+            except CryptoError as exc:
+                raise ValueError(
+                    f"API key encryption failed; the model was not saved: {exc}"
+                ) from exc
+            if encrypted == api_key or not is_encrypted(encrypted):
                 raise ValueError("API key encryption failed; the model was not saved")
+            api_key = encrypted
+        else:
+            api_key = ""
         conn.execute(
             "INSERT INTO model_registry "
             "(name, provider, api_protocol, model, api_key, base_url, native_options, created_at, updated_at) "

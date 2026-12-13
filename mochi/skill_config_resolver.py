@@ -42,7 +42,7 @@ def _env_key(skill_name: str, config_key: str) -> str:
 def resolve_skill_config_details(
     skill_name: str, schema: list[ConfigField],
 ) -> dict[str, ResolvedConfig]:
-    from mochi.admin.admin_crypto import decrypt_api_key
+    from mochi.admin.admin_crypto import CryptoError, decrypt_api_key
     from mochi.db import get_skill_config
 
     overrides = get_skill_config(skill_name)
@@ -52,7 +52,10 @@ def resolve_skill_config_details(
             raw = overrides[field.key]
             source = "database"
             if field.secret:
-                decoded = decrypt_api_key(raw)
+                try:
+                    decoded = decrypt_api_key(raw)
+                except CryptoError as exc:
+                    raise ValueError(f"已保存的凭据无法读取：{exc}") from exc
                 if raw and not decoded:
                     raise ValueError("已保存的凭据无法读取，需要用户检查加密配置。")
                 raw = decoded

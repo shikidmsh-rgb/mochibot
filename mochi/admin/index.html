@@ -3,7 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>🍡 MochiBot 管理后台</title>
+<title>MochiBot 管理后台</title>
+<link rel="icon" type="image/svg+xml" href="/mochibot.svg">
 <style>
 :root {
   --primary: #D4785C;
@@ -29,7 +30,7 @@ body { font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-seri
 .sidebar { width:220px; background:var(--card); border-right:1px solid var(--border); display:flex; flex-direction:column; position:fixed; top:0; left:0; bottom:0; z-index:10; }
 .sidebar-header { padding:20px 16px 12px; border-bottom:1px solid var(--border); text-align:center; }
 .sidebar-header h1 { font-size:18px; color:var(--text-heading); }
-.sidebar-header .logo { font-size:32px; display:block; margin-bottom:4px; }
+.sidebar-header .logo { display:block; margin:0 auto 4px; }
 .sidebar-nav { flex:1; padding:12px 8px; }
 .nav-item { display:flex; align-items:center; gap:8px; padding:10px 12px; border-radius:8px; cursor:pointer; font-size:14px; color:var(--text); border:none; background:none; width:100%; text-align:left; transition:background .15s; }
 .nav-item:hover { background:var(--primary-bg); }
@@ -49,7 +50,7 @@ body { font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-seri
 .settings-hero { position:relative; overflow:hidden; display:flex; align-items:center; justify-content:space-between; gap:24px; padding:24px; margin-bottom:16px; border:1px solid #EED7CC; border-radius:16px; background:linear-gradient(135deg,#FFF8F4 0%,#FDF2EE 58%,#F1F7F0 100%); box-shadow:var(--shadow); }
 .settings-hero::after { content:""; position:absolute; width:150px; height:150px; right:-55px; top:-75px; border-radius:50%; background:rgba(232,160,191,.12); pointer-events:none; }
 .settings-hero-main { display:flex; align-items:center; gap:16px; min-width:0; position:relative; z-index:1; }
-.settings-hero-mark { width:56px; height:56px; flex:0 0 56px; display:grid; place-items:center; border-radius:18px; background:rgba(255,255,255,.82); border:1px solid rgba(212,120,92,.18); font-size:30px; box-shadow:0 6px 18px rgba(180,96,74,.10); }
+.settings-hero-mark { flex:none; }
 .settings-hero-title { font-size:20px; font-weight:700; color:var(--text-heading); }
 .settings-hero-copy { margin-top:4px; color:var(--text-soft); font-size:13px; line-height:1.5; }
 .settings-hero-actions { flex:0 0 auto; position:relative; z-index:1; }
@@ -172,7 +173,7 @@ select.form-input { cursor:pointer; }
 
 <aside class="sidebar" id="sidebar">
   <div class="sidebar-header">
-    <span class="logo">🍡</span>
+    <img class="logo" src="/mochibot.svg" width="52" height="52" alt="">
     <h1>MochiBot</h1>
   </div>
   <nav class="sidebar-nav" id="sidebar-nav">
@@ -1434,7 +1435,7 @@ async function loadSettings() {
     html += `<div class="settings-hero">
       <div>
         <div class="settings-hero-main">
-          <div class="settings-hero-mark">🍡</div>
+          <img class="settings-hero-mark" src="/mochibot.svg" width="56" height="56" alt="">
           <div>
             <div class="settings-hero-title">${heroTitle}</div>
             <div class="settings-hero-copy">${heroCopy}</div>
@@ -2311,7 +2312,7 @@ function onProtocolChange() {
   }
   group.style.display = ['responses', 'messages'].includes(protocol) ? '' : 'none';
   document.getElementById('mm-cache-label').textContent = protocol === 'messages'
-    ? 'Claude 原生历史缓存（5 分钟）' : 'Responses 显式缓存边界';
+    ? 'Claude 显式缓存（5 分钟）' : 'Responses 显式缓存边界';
   _modelOptionsProtocol = protocol;
   updateNativeOptionsSummary();
   if (cleared) showToast('已关闭当前接口类型不适用的增强选项');

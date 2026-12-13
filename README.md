@@ -1,6 +1,8 @@
 <div align="center">
 
-# 🍡 MochiBot
+<img src="docs/assets/mochibot.png" alt="" width="160" height="160" />
+
+# MochiBot
 
 **1V1 聊天陪伴小机，适合小白用户**
 
@@ -75,10 +77,10 @@ ta 的记忆力由以下几部分组成：
 
 支持 **OpenAI / GPT、Anthropic / Claude、DeepSeek、Google Gemini**，以及 OpenAI 兼容接口。并非所有模型都经过实测，具体型号、工具调用和看图能力需要自行测试。
 
-添加模型时明确选择 **Chat Completions、Responses 或 Claude 原生 Messages**。
+添加模型时明确选择 **Chat Completions、Responses、Claude 原生 Messages 或 Gemini 原生（generateContent）**。
 服务商预设会填写推荐值；模型名按接口提供方填写，不受内置型号名单限制。
 同接口换型号无需修改源码。Responses／Claude 的缓存与工具复用优化按协议默认开启；
-兼容接口不支持时，可在模型编辑的高级兼容选项中关闭相应项。明确关闭的设置会保留，
+兼容接口不支持时，可在模型编辑的高级兼容选项中关闭相应项（关闭 Claude 显式缓存后不再发送 `cache_control` 扩展字段）。明确关闭的设置会保留，
 连通测试不代表实际缓存命中。
 
 ## 主要能力
@@ -93,7 +95,7 @@ ta 的记忆力由以下几部分组成：
 | 饮食 | 记录饮食、估算热量和营养、查看每日摄入汇总 |
 | 历史搜索 | 找回过去的聊天、日记和记忆 |
 | 看图 | Telegram、微信均支持单张 5 MB 以内的图片，需要模型具备看图能力 |
-| 生图 | 在微信聊天中生成并发送图片，需要单独配置生图服务 |
+| 生图 | 在微信或 Telegram 聊天中生成并发送图片，需要单独配置生图服务 |
 | 文件读取 | 微信支持文本、代码、CSV、PDF 和 Word（.docx），单文件 20 MB 以内，最多提取前 20,000 字；不支持扫描件 OCR |
 | 搜索与天气 | 联网搜索信息，查询所设城市的当前天气 |
 | 表情包 | 学习并发送 Telegram 表情包 |
@@ -123,12 +125,13 @@ Telegram 和微信均支持以下命令；除 `/help` 外仅对 Owner 生效。
 
 ## 数据放在哪里
 
-- `data/`：数据库、Core、Diary、个人资料、扩展和运行数据。
-- `.env`：Bot Token、管理后台和基础配置，请勿提交或分享。
-- 模型 API Key：加密保存在数据库；缺少 `ADMIN_TOKEN` 或加密组件时拒绝保存新 Key，不会明文降级。
-- 未完成聊天的平台引用：使用原有 `ADMIN_TOKEN` 加密，处理结束或重置上下文后清理；附件原件不落盘。缺少加密根时只启动管理后台，不接收聊天。
+- `data/`：数据库、自动管理的加密密钥（`data/.secret_key`）、Core、Diary、个人资料、扩展和运行数据。
+- `.env`：消息平台凭据（如 Bot Token）、可选远程后台认证（`ADMIN_TOKEN`）和基础配置，请勿提交或分享。
+- 凭据与未完成聊天的平台引用：使用自动生成并保存在 `data/.secret_key` 的独立密钥加密存储（主要保护单独泄露的数据库文件，不防整个 `data/` 目录同时泄露）；加密失败时拒绝保存，不会明文降级。未完成聊天的平台引用在处理结束或重置上下文后清理，附件原件不落盘。
 
-备份应包含 `data/` 和 `.env`；`ADMIN_TOKEN` 同时用于解密已保存的凭据，不要随意替换。聊天内容、图片、文件文字和搜索词会发送给你选择的模型或搜索服务，不经过 MochiBot 官方服务器。
+备份时请保留整个 `data/`（包括隐藏文件 `.secret_key`）和 `.env`。本地新安装无需设置 `ADMIN_TOKEN`。**从旧版升级请保留原来的 `ADMIN_TOKEN`，直到首次启动完成密钥迁移。** 迁移后它只用于可选的远程后台认证。
+
+聊天内容、图片、文件文字和搜索词会发送给你选择的模型或搜索服务，不经过 MochiBot 官方服务器。
 
 ## 更新与部署
 
@@ -146,6 +149,12 @@ Telegram 和微信均支持以下命令；除 `/help` 外仅对 Owner 生效。
 - 内置技能开发：[SKILL_SPEC.md](docs/SKILL_SPEC.md)。
 - 个人扩展：[extensions.md](docs/extensions.md)。
 - 版本变化：[CHANGELOG.md](CHANGELOG.md)。
+- 本地运行测试：
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
 
 ## 许可证
 

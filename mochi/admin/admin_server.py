@@ -19,7 +19,7 @@ log = logging.getLogger(__name__)
 
 try:
     from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Depends
-    from fastapi.responses import HTMLResponse, JSONResponse
+    from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
     from starlette.middleware.base import BaseHTTPMiddleware
     from starlette.responses import Response as StarletteResponse
     HAS_FASTAPI = True
@@ -140,6 +140,8 @@ if HAS_FASTAPI:
         from mochi import skills as skill_registry
         from mochi import observers as observer_registry
         init_db()
+        from mochi.admin.admin_crypto import init_crypto
+        init_crypto()
         from mochi.runtime_trace import initialize_process
         initialize_process()
         from mochi.core_store import initialize_core
@@ -156,26 +158,28 @@ if HAS_FASTAPI:
 
     def _migrate_encrypt_api_keys():
         """Encrypt any plaintext API keys in model_registry (idempotent)."""
-        from mochi.admin.admin_crypto import is_encrypted, encrypt_api_key
+        from mochi.admin.admin_crypto import is_encrypted, encrypt_api_key, stored_is_encrypted
         from mochi.db import _connect
         conn = _connect()
-        rows = conn.execute(
-            "SELECT name, api_key FROM model_registry WHERE api_key != ''"
-        ).fetchall()
-        migrated = 0
-        for row in rows:
-            if not is_encrypted(row["api_key"]):
-                encrypted = encrypt_api_key(row["api_key"])
-                if encrypted != row["api_key"]:  # encryption actually happened
-                    conn.execute(
-                        "UPDATE model_registry SET api_key = ? WHERE name = ?",
-                        (encrypted, row["name"]),
-                    )
-                    migrated += 1
-        if migrated:
-            conn.commit()
-            log.info("Encrypted %d plaintext API key(s) in model_registry", migrated)
-        conn.close()
+        try:
+            rows = conn.execute(
+                "SELECT name, api_key FROM model_registry WHERE api_key != ''"
+            ).fetchall()
+            migrated = 0
+            for row in rows:
+                if not stored_is_encrypted(row["api_key"]):
+                    encrypted = encrypt_api_key(row["api_key"])
+                    if encrypted != row["api_key"] and is_encrypted(encrypted):
+                        conn.execute(
+                            "UPDATE model_registry SET api_key = ? WHERE name = ?",
+                            (encrypted, row["name"]),
+                        )
+                        migrated += 1
+            if migrated:
+                conn.commit()
+                log.info("Encrypted %d plaintext API key(s) in model_registry", migrated)
+        finally:
+            conn.close()
 
     # ── Auth ──────────────────────────────────────────────────────────────
 
@@ -266,6 +270,10 @@ if HAS_FASTAPI:
 
     # ── Frontend ──────────────────────────────────────────────────────────
 
+    @app.get("/mochibot.svg", include_in_schema=False)
+    async def serve_logo():
+        return FileResponse(_PROJECT_ROOT / "docs/assets/mochibot.svg", media_type="image/svg+xml")
+
     @app.get("/", response_class=HTMLResponse)
     async def serve_frontend():
         html_path = Path(__file__).parent / "index.html"
@@ -316,7 +324,9 @@ if HAS_FASTAPI:
         tier_models = {}  # {tier: model_name} for configured tiers
         unsupported_tiers = {}
         main_tier = {}
+        crypto_error = ""
         try:
+            from mochi.admin.admin_crypto import CryptoError
             from mochi.admin.admin_db import (
                 are_required_tiers_ready,
                 get_tier_effective_config,
@@ -332,6 +342,9 @@ if HAS_FASTAPI:
                     unsupported_tiers[t_name] = t_cfg.get("provider", "")
             main_ready = is_main_tier_ready(tier_config)
             has_required_models = are_required_tiers_ready(tier_config)
+        except CryptoError as exc:
+            crypto_error = str(exc)
+            log.error("Credential decryption error in /api/status: %s", exc)
         except Exception:
             pass
 
@@ -379,8 +392,9 @@ if HAS_FASTAPI:
         from mochi.dream_store import status as dream_status
 
         return {
-            "first_run": not has_required_models,
-            "setup_mode": not has_required_models and has_transport,
+            "first_run": not has_required_models and not crypto_error,
+            "setup_mode": not has_required_models and not crypto_error and has_transport,
+            "crypto_error": crypto_error,
             "config_status": config_status,
             "heartbeat_state": hb.get("state", "UNKNOWN"),
             "dream": dream_status(OWNER_USER_ID) if OWNER_USER_ID is not None else None,
@@ -511,6 +525,7 @@ if HAS_FASTAPI:
         base_url = body.get("base_url", "")
         api_key = body.get("api_key", "")
         credential_source = body.get("credential_source_model", "").strip()
+        from mochi.admin.admin_crypto import CryptoError
         from mochi.admin.admin_db import (
             get_model,
             list_tier_assignments,
@@ -519,7 +534,10 @@ if HAS_FASTAPI:
         if credential_source:
             if credential_source == name:
                 raise HTTPException(400, "credential source must be another model")
-            source = get_model(credential_source, mask_key=False)
+            try:
+                source = get_model(credential_source, mask_key=False)
+            except CryptoError as exc:
+                raise HTTPException(500, str(exc)) from exc
             if not source:
                 raise HTTPException(400, "credential source model not found")
             source_url = (source.get("base_url") or "").strip().rstrip("/")
@@ -589,9 +607,13 @@ if HAS_FASTAPI:
     @app.post("/api/models/{name}/test", dependencies=[Depends(_verify_token)])
     async def api_test_model(name: str):
         _check_test_rate()
+        from mochi.admin.admin_crypto import CryptoError
         from mochi.admin.admin_db import get_model
         from mochi.llm import _make_client
-        entry = get_model(name, mask_key=False)
+        try:
+            entry = get_model(name, mask_key=False)
+        except CryptoError as exc:
+            return {"ok": False, "error": str(exc)}
         if not entry:
             raise HTTPException(404, f"Model '{name}' not found")
 
@@ -609,6 +631,8 @@ if HAS_FASTAPI:
                 max_tokens=1024,
                 **({"thinking": False} if client.supports_thinking_control else {}),
             )
+            if not resp.is_complete:
+                return {"ok": False, "error": f"模型回复未完成（{resp.finish_status.value}）"}
             elapsed = int((time.monotonic() - start) * 1000)
             return {
                 "ok": True, "model": resp.model, "latency_ms": elapsed,
@@ -649,8 +673,12 @@ if HAS_FASTAPI:
 
     @app.get("/api/tiers", dependencies=[Depends(_verify_token)])
     async def api_get_tiers():
+        from mochi.admin.admin_crypto import CryptoError
         from mochi.admin.admin_db import get_tier_effective_config
-        config = get_tier_effective_config()
+        try:
+            config = get_tier_effective_config()
+        except CryptoError as exc:
+            raise HTTPException(500, str(exc)) from exc
         # Mask api_key
         for tier, cfg in config.items():
             cfg.pop("api_key", None)

@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from mochi import config
-from mochi.admin import admin_crypto, admin_db
+from mochi.admin import admin_db
 from mochi.execution_diagnostics import model_facts
 from mochi.llm import (
     GeminiProvider,
@@ -236,9 +236,6 @@ def test_gemini_multiturn_thought_signature_and_parallel_tools(monkeypatch):
 
 
 def test_gemini_rejects_openai_compat_url_and_admin_registry_works(monkeypatch):
-    monkeypatch.setenv("ADMIN_TOKEN", "gemini-admin-test")
-    monkeypatch.setattr(admin_crypto, "_fernet_instance", None)
-
     with pytest.raises(ValueError, match="/openai"):
         GeminiProvider(
             api_key="k",

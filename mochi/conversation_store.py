@@ -47,10 +47,14 @@ def init_schema(conn) -> None:
 
 
 def accept(user_id: int, transport: str, source_id: str, content: str, payload: dict) -> bool:
-    from mochi.admin.admin_crypto import encrypt_api_key, is_encrypted
+    from mochi.admin.admin_crypto import CryptoError, encrypt_api_key, is_encrypted
 
-    encrypted = encrypt_api_key(json.dumps(payload, ensure_ascii=False))
-    if not is_encrypted(encrypted):
+    plaintext = json.dumps(payload, ensure_ascii=False)
+    try:
+        encrypted = encrypt_api_key(plaintext)
+    except CryptoError as exc:
+        raise RuntimeError(f"Conversation input encryption is unavailable: {exc}") from exc
+    if encrypted == plaintext or not is_encrypted(encrypted):
         raise RuntimeError("Conversation input encryption is unavailable")
     with _connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -126,9 +130,12 @@ def claim(user_id: int) -> dict | None:
 
 
 def payload(item: dict) -> dict:
-    from mochi.admin.admin_crypto import decrypt_api_key
+    from mochi.admin.admin_crypto import CryptoError, decrypt_api_key
 
-    decoded = decrypt_api_key(item["payload"])
+    try:
+        decoded = decrypt_api_key(item["payload"])
+    except CryptoError as exc:
+        raise RuntimeError(f"Conversation input cannot be decrypted: {exc}") from exc
     if not decoded:
         raise RuntimeError("Conversation input cannot be decrypted")
     return json.loads(decoded)

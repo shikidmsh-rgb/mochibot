@@ -1488,7 +1488,7 @@ async def _chat(
     })
 
     # ── LLM call with tool loop ──
-    max_tool_rounds = TOOL_LOOP_MAX_ROUNDS
+    max_tool_rounds = max(0, int(TOOL_LOOP_MAX_ROUNDS))
     tool_names_used: list[str] = []  # track for tool_history persistence
     tool_audit: list[dict] = []
     successful_effects = False
@@ -1497,7 +1497,7 @@ async def _chat(
     tool_budget = ToolLoopBudget()
     on_interim = message.on_interim if message is not None else None
     history_response: LLMResponse | None = None
-    image_pending_review = False
+    has_tool_history = False
     dream_protocol_errors: set[str] = set()
     usage_purpose = (
         "bedtime_entry" if is_bedtime
@@ -1556,30 +1556,79 @@ async def _chat(
             disposition="invalid" if is_dream else "handled" if successful_effects else "skip",
         )
 
+    def _tool_failure_fallback_reply() -> str:
+        """Build a factual fallback from structured receipts without leaking errors."""
+        if not tool_audit:
+            return "处理过程出了点问题，你再说一次试试？"
+        if any(item["status"] == "pending_delivery" for item in tool_audit):
+            note = "回复中断了，更新已准备好，但还没有安装。请重新发起更新。"
+            if any(item["state_changed"] or item["state_change_unknown"] for item in tool_audit):
+                note += "其他操作可能已经生效，请先核对，避免重复提交。"
+            return note
+        any_unknown = any(item.get("state_change_unknown") for item in tool_audit)
+        changed_ok = [
+            item for item in tool_audit
+            if item.get("status") == "success" and item.get("state_changed")
+        ]
+        ok_items = [item for item in tool_audit if item.get("status") == "success"]
+        failed_items = [item for item in tool_audit if item.get("status") != "success"]
+        any_changed = any(item.get("state_changed") for item in tool_audit)
+
+        if any_unknown:
+            return (
+                "刚才的操作已经开始执行，但最后整理回复时中断，部分改动状态暂时无法确认。"
+                "为避免重复操作，请先确认实际结果再决定是否重试。"
+            )
+        if any_changed and failed_items:
+            return (
+                "刚才有部分修改已经生效，也有操作没能完成。最后整理回复时中断了。"
+                "为避免重复写入，请先确认已完成的部分再决定是否继续。"
+            )
+        if changed_ok and not failed_items:
+            return (
+                "刚才的修改已经执行成功并生效，但最后整理回复时中断了。"
+                "不需要重复提交刚才的操作，稍后我可以帮你确认结果。"
+            )
+        if ok_items and failed_items:
+            return (
+                "刚才只有部分步骤执行成功，另有步骤失败，且最后整理回复时中断了。"
+                "本次没有确认的数据修改，你可以稍后再试一次。"
+            )
+        if ok_items and not failed_items:
+            return (
+                "刚才的查询已经完成，没有修改你的数据，但最后整理回复时中断了。"
+                "你可以稍后再试一次。"
+            )
+        return (
+            "刚才的操作没有执行成功，也没有修改你的数据，且最后整理回复时中断了。"
+            "你可以稍后再试一次。"
+        )
+
     def _final_result(reply: str, *, final_reply: bool = True) -> ChatResult:
         reasoning_metadata = (
             {
                 "reasoning_content": history_response.reasoning_content,
                 "reasoning_source": history_response.reasoning_source,
             }
-            if history_response and history_response.reasoning_source
+            if final_reply and history_response and history_response.reasoning_source
             else {}
         )
         tool_history_json = (
             json.dumps([{"name": n} for n in tool_names_used], ensure_ascii=False)
             if tool_names_used else None
         )
+        effective_stickers = list(pending_stickers) if final_reply else []
         if is_bedtime or bedtime_requested or is_self_reminder or is_autonomous:
             skipped = reply == "[SKIP]"
             if skipped:
                 reply = ""
-            if day_start_day and not bedtime_requested and (
-                skipped or reply or pending_stickers or successful_effects
+            if final_reply and day_start_day and not bedtime_requested and (
+                skipped or reply or effective_stickers or successful_effects
             ):
                 from mochi import day_start
 
                 day_start.mark_done(day_start_day)
-            visible = bool(reply or pending_stickers)
+            visible = bool(reply or effective_stickers)
             disposition = (
                 "deliver" if visible else "handled" if successful_effects
                 else "skip" if skipped else "invalid"
@@ -1603,7 +1652,7 @@ async def _chat(
             )
             return ChatResult(
                 text=reply,
-                stickers=pending_stickers,
+                stickers=effective_stickers,
                 tool_audit=tool_audit,
                 successful_effects=successful_effects,
                 disposition=disposition,
@@ -1614,7 +1663,7 @@ async def _chat(
         if is_dream:
             complete = bool(
                 final_reply and history_response
-                and history_response.finish_reason in {"stop", "end_turn", "completed"}
+                and history_response.is_complete
                 and not dream_session.failures and not dream_protocol_errors
             )
             return ChatResult(
@@ -1624,7 +1673,9 @@ async def _chat(
             )
         return ChatResult(
             text=reply,
-            stickers=pending_stickers,
+            stickers=effective_stickers,
+            tool_audit=tool_audit,
+            successful_effects=successful_effects,
             bedtime_requested=bedtime_requested,
             _after_delivery=list(after_delivery) if final_reply else [],
             _pending_history={
@@ -1638,10 +1689,7 @@ async def _chat(
         )
 
     for round_num in range(max_tool_rounds + 1):
-        if round_num == max_tool_rounds and not image_pending_review:
-            break
-        reviewing_image = round_num == max_tool_rounds
-        image_pending_review = False
+        finalizing_round = round_num == max_tool_rounds
         generated_images: list[ImageAttachment] = []
         if _free_time_cancelled():
             return _cancelled_result()
@@ -1666,8 +1714,22 @@ async def _chat(
         document_updates: dict[str, str] = {}
         availability = availability.refresh_extensions(transport)
         round_availability = (
-            ToolAvailability() if reviewing_image else availability
+            ToolAvailability() if finalizing_round else availability
         )
+        if finalizing_round:
+            request_tools = (
+                availability.provider_tools()
+                if has_tool_history and availability.entries
+                else None
+            )
+            call_kwargs = {**native_kwargs, "allow_tools": False}
+        else:
+            request_tools = (
+                round_availability.provider_tools()
+                if round_availability.entries
+                else None
+            )
+            call_kwargs = dict(native_kwargs)
         for _attempt in range(2):
             if _free_time_cancelled():
                 return _cancelled_result()
@@ -1683,13 +1745,9 @@ async def _chat(
                     response = await conversation.wait_read(asyncio.to_thread(
                         client.chat,
                         messages=messages,
-                        tools=(
-                            round_availability.provider_tools()
-                            if round_availability.entries
-                            else None
-                        ),
+                        tools=request_tools,
                         max_tokens=DREAM_MAX_COMPLETION_TOKENS if is_dream else AI_CHAT_MAX_COMPLETION_TOKENS,
-                        **native_kwargs,
+                        **call_kwargs,
                     ))
                 break
             except asyncio.CancelledError:
@@ -1711,9 +1769,18 @@ async def _chat(
                         tool_audit=tool_audit, successful_effects=successful_effects,
                     )
                 if is_self_reminder or is_autonomous:
-                    return ChatResult(disposition="invalid")
+                    return ChatResult(
+                        disposition="handled" if successful_effects else "invalid",
+                        tool_audit=tool_audit,
+                        successful_effects=successful_effects,
+                    )
                 if is_dream:
                     raise
+                if tool_audit:
+                    reply = _tool_failure_fallback_reply()
+                    if _health_warning and reply:
+                        reply += _health_warning
+                    return _final_result(reply, final_reply=False)
                 if image:
                     return ChatResult(
                         text=(
@@ -1747,8 +1814,33 @@ async def _chat(
 
         # No tool calls — we have the final response
         if not response.tool_calls:
+            if not response.is_complete:
+                log.warning("Incomplete final reply: %s", response.finish_status)
+                break
             reply = STICKER_RE.sub("", response.content or "").strip()
+            if (
+                not reply
+                and (not pending_stickers or any(
+                    item["status"] == "pending_delivery" for item in tool_audit
+                ))
+                and tool_audit
+                and not (
+                    is_bedtime or bedtime_requested or is_self_reminder
+                    or is_dream or is_autonomous
+                )
+            ):
+                fallback = _tool_failure_fallback_reply()
+                if _health_warning and fallback:
+                    fallback += _health_warning
+                return _final_result(fallback, final_reply=False)
             return _final_result(reply)
+
+        if finalizing_round:
+            log.warning(
+                "Model returned %d tool call(s) during finalization round; refusing execution",
+                len(response.tool_calls),
+            )
+            break
 
         # Add assistant message with tool_calls to context
         tool_messages_start = len(messages)
@@ -2070,12 +2162,19 @@ async def _chat(
                 outcome = outcome_for(
                     skill_name, tc["name"], arguments, result,
                 )
+                # A staged update only takes effect after confirmed final delivery.
+                pending_update = (
+                    tc["name"] == "install_system_update"
+                    and outcome["status"] == "success"
+                    and result.after_delivery is not None
+                )
                 tool_audit.append({
                     "name": tc["name"],
-                    "status": outcome["status"],
-                    "state_changed": bool(outcome["state_changed"]),
+                    "status": "pending_delivery" if pending_update else outcome["status"],
+                    "state_changed": bool(outcome["state_changed"]) and not pending_update,
+                    "state_change_unknown": bool(result.state_change_unknown),
                 })
-                if outcome["status"] == "success" and outcome["state_changed"]:
+                if not pending_update and outcome["status"] == "success" and outcome["state_changed"]:
                     successful_effects = True
                 finish_tool_execution(
                     execution_id,
@@ -2100,14 +2199,17 @@ async def _chat(
             if tc["name"] not in _TOOL_HISTORY_EXCLUDE:
                 tool_names_used.append(tc["name"])
 
-            # Extract [STICKER:file_id] markers from tool result
+            # Record structured sticker send intent only from the authorized sticker tool
             if outcome["status"] == "success":
                 if result.after_delivery is not None and runtime_entry is None:
                     if result.after_delivery not in after_delivery:
                         after_delivery.append(result.after_delivery)
                 pending_exposure_ids.update(result.exposed_memory_ids)
-                for m in STICKER_RE.finditer(result.output):
-                    pending_stickers.append(m.group(1).strip())
+                if tc["name"] == "send_sticker" and skill_name == "sticker" and result.stickers:
+                    for file_id in result.stickers:
+                        cleaned = file_id.strip() if isinstance(file_id, str) else ""
+                        if cleaned and cleaned not in pending_stickers:
+                            pending_stickers.append(cleaned)
 
             messages.append({
                 "role": "tool",
@@ -2135,11 +2237,18 @@ async def _chat(
                     dream_protocol_errors.add(name)
                 elif facts.get("ok") is True:
                     dream_protocol_errors.discard(name)
+        rejections = runtime_trace.tool_rejection_facts(
+            response.tool_calls, paired_results, executed_call_ids,
+        )
+        if rejections:
+            for item in rejections["items"]:
+                tool_audit.append({
+                    "name": item["tool"], "status": "rejected",
+                    "state_changed": False, "state_change_unknown": False,
+                })
         runtime_trace.event(
             "tool_results", {"round": round_num + 1}, paired_results,
-            facts=runtime_trace.tool_rejection_facts(
-                response.tool_calls, paired_results, executed_call_ids,
-            ),
+            facts=rejections,
         )
         for generated_image in generated_images:
             messages.append({
@@ -2149,7 +2258,7 @@ async def _chat(
                     generated_image,
                 ),
             })
-        image_pending_review = bool(generated_images)
+        has_tool_history = True
         # Only advance snapshots after their results become visible to Main.
         core_expected = document_updates.pop("core", core_expected)
         diary_expected.update(document_updates)
@@ -2157,12 +2266,24 @@ async def _chat(
             dream_session.expected_core = core_expected
         availability = next_availability
 
-    # If we exhausted tool rounds, return whatever we have
-    reply = STICKER_RE.sub("", response.content or "").strip()
-    if not reply and not (
-        is_bedtime or bedtime_requested or is_self_reminder or is_dream or is_autonomous
-    ):
-        reply = "处理过程出了点问题，你再说一次试试？"
+    # Finalization round did not produce a clean non-tool reply; never trust
+    # pre-tool intermediate text or trigger after_delivery callbacks.
+    if is_dream:
+        return _final_result("", final_reply=False)
+    if is_bedtime or bedtime_requested:
+        return ChatResult(
+            disposition="invalid",
+            bedtime_requested=bedtime_requested,
+            tool_audit=tool_audit,
+            successful_effects=successful_effects,
+        )
+    if is_self_reminder or is_autonomous:
+        return ChatResult(
+            disposition="handled" if successful_effects else "invalid",
+            tool_audit=tool_audit,
+            successful_effects=successful_effects,
+        )
+    reply = _tool_failure_fallback_reply()
     if _health_warning and reply:
         reply += _health_warning
     return _final_result(reply, final_reply=False)

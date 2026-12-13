@@ -40,7 +40,13 @@ setup, not broad provider or multi-user infrastructure.
   Disabling Free Time stops autonomous opportunities, not awake-state cache
   refresh or Diary status maintenance.
 - **Persistence** (`mochi/db.py`) stores conversation, memory, configuration,
-  usage, and tool execution facts.
+  usage, and tool execution facts. Sensitive credentials and unfinished chat
+  intake payloads are encrypted at rest with a standalone Fernet key persisted
+  at `data/.secret_key` (initialized automatically, with one-time legacy
+  migration from `ADMIN_TOKEN` when upgrading an existing encrypted database;
+  intended to protect a separately leaked database file, not a full `data/`
+  directory compromise). `ADMIN_TOKEN` is optional and applies only to
+  non-loopback Admin Portal authentication.
 - **Document storage** (`mochi/mochi_files_store.py`) retains Main's private
   Markdown space under `data/mochi_files/`, accessed through the personal
   workspace. Main alone decides whether, what, and how to write.
@@ -342,8 +348,10 @@ extraction, and validation. If Lite is not assigned, semantic pre-routing is
 skipped rather than borrowing Main and pretending a cheap tier exists.
 
 Built-in chat presets are OpenAI/GPT, DeepSeek, Anthropic/Claude, and Gemini.
-DeepSeek and Gemini use their OpenAI-compatible endpoints through the OpenAI
-adapter; Anthropic uses its own adapter. A user-supplied HTTPS
+DeepSeek uses its OpenAI-compatible endpoint through the OpenAI adapter;
+Anthropic uses its Messages adapter; Gemini uses its native v1beta
+`generateContent` adapter (including `thoughtSignature` passthrough). A
+user-supplied HTTPS
 OpenAI-compatible API root may use the same OpenAI adapter as an escape hatch;
 MochiBot does not add gateway-specific compatibility or guarantee tools,
 images, JSON mode, or model parameters beyond what that endpoint implements.

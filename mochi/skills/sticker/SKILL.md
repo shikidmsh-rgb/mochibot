@@ -22,4 +22,3 @@ exclude_transports: [wechat]
 ## Capability Context
 
 - 聊天通道每条回复最多承载一张贴纸。
-- 工具返回的 `[STICKER:...]` 是 transport 消费的发送协议，不是要展示给用户的文字。

@@ -59,7 +59,9 @@ class ResponsesTurn:
             self.declarations.append((len(_responses_input(messages)), deepcopy(dynamic)))
         self.tools = deepcopy(tools)
 
-    def request(self, messages: list[dict], tools: list[dict] | None) -> dict:
+    def request(
+        self, messages: list[dict], tools: list[dict] | None, *, allow_tools: bool = True,
+    ) -> dict:
         from mochi.llm import _responses_input, _responses_tools, _with_stable_cache_boundary
 
         items = _responses_input(messages)
@@ -96,7 +98,7 @@ class ResponsesTurn:
                 self.tools = deepcopy(tools)
             if self.tools:
                 kwargs["tools"] = _responses_tools(self.tools)
-        if tools is None:
+        if tools is None or not allow_tools:
             kwargs["tool_choice"] = "none"
         if self.options.explicit_cache:
             kwargs["prompt_cache_key"] = self.cache.key
@@ -134,11 +136,20 @@ class AnthropicTurn:
 
     def record_load(self, call_id: str, definitions: list[dict], result: dict) -> None:
         if self.options.anthropic_deferred_tools and definitions:
+            from mochi.llm import AnthropicProvider
+
+            declared = {tool["name"] for tool in self.tools}
+            for tool in AnthropicProvider._convert_tools(definitions):
+                if tool["name"] not in declared:
+                    self.tools.append({**deepcopy(tool), "defer_loading": True})
+                    declared.add(tool["name"])
             self.loads[call_id] = (
                 [tool["function"]["name"] for tool in definitions], deepcopy(result),
             )
 
-    def request(self, messages: list[dict], tools: list[dict] | None) -> dict:
+    def request(
+        self, messages: list[dict], tools: list[dict] | None, *, allow_tools: bool = True,
+    ) -> dict:
         from mochi.llm import AnthropicProvider
 
         if tools is not None:
@@ -217,12 +228,10 @@ class AnthropicTurn:
                         break
             # At most two system boundaries, one history boundary and this moving boundary.
             kwargs["extra_body"] = {"cache_control": {"type": "ephemeral"}}
-        elif system:
-            system[-1]["cache_control"] = {"type": "ephemeral"}
         if system:
             kwargs["system"] = system
         if self.tools:
             kwargs["tools"] = deepcopy(self.tools)
-        if tools is None:
+        if tools is None or not allow_tools:
             kwargs["tool_choice"] = {"type": "none"}
         return kwargs

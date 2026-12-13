@@ -25,7 +25,6 @@ SUMMARY_BATCH_SIZE = CONV_SUMMARY_BATCH_TURNS
 SUMMARY_RETAINED_TURNS = MAX_HISTORY_TURNS
 SUMMARY_CONTEXT_MAX_TOKENS = 16_000
 SUMMARY_GENERATION_MIN_TOKENS = 1_200
-_TRUNCATED_FINISH_REASONS = frozenset({"length", "max_tokens", "max_output_tokens"})
 _tasks: dict[int, asyncio.Task] = {}
 
 
@@ -64,7 +63,7 @@ def _fits_context(prompt: str, summary_input: str, output_tokens: int) -> bool:
 
 def _needs_compression(response, summary: str, max_tokens: int) -> bool:
     return (
-        (response.finish_reason or "").strip().lower() in _TRUNCATED_FINISH_REASONS
+        response.is_truncated
         or estimate_tokens(summary) > max_tokens
     )
 
@@ -116,6 +115,11 @@ async def _generate_summary(claim: dict) -> str:
 
     response = await request("rolling_update", 0.2)
     _log_response_usage(response, "rolling_update")
+    if not response.is_complete and not response.is_truncated:
+        raise ValueError(
+            "Lite conversation summary did not complete normally: "
+            f"{response.finish_status.value} ({response.finish_reason})"
+        )
     summary = _normalize_summary(response.content or "")
     if not _needs_compression(response, summary, CONV_SUMMARY_MAX_TOKENS):
         return summary
@@ -127,6 +131,11 @@ async def _generate_summary(claim: dict) -> str:
         raise SummaryContextError("Conversation summary retry exceeds bounded context")
     response = await request("compression_retry", 0.1)
     _log_response_usage(response, "compression_retry")
+    if not response.is_complete and not response.is_truncated:
+        raise ValueError(
+            "Lite conversation summary retry did not complete normally: "
+            f"{response.finish_status.value} ({response.finish_reason})"
+        )
     summary = _normalize_summary(response.content or "")
     if _needs_compression(response, summary, CONV_SUMMARY_MAX_TOKENS):
         raise ValueError("Lite returned another truncated conversation summary")

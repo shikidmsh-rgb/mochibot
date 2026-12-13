@@ -11,7 +11,7 @@ MochiBot 由 AI API 驱动，目前支持以下 Provider：
 | OpenAI / GPT | OpenAI API |
 | Anthropic / Claude | Anthropic API |
 | DeepSeek | 官方 OpenAI-compatible 接口 |
-| Google Gemini | 官方 OpenAI-compatible 接口 |
+| Google Gemini | 官方 Gemini 原生接口（generateContent） |
 | 第三方兼容服务 | HTTPS OpenAI-compatible 接口 |
 
 并非每个 Provider、模型和接口组合都经过实测，工具调用、图片等能力以实际使用为准。费用由对应服务商收取。
@@ -37,10 +37,10 @@ MochiBot 由 AI API 驱动，目前支持以下 Provider：
 默认安装[最新正式版](https://github.com/shikidmsh-rgb/mochibot/releases/latest)，两种方式任选其一：
 
 - **ZIP**：打开正式版页面，在 **Assets** 中下载 **Source code (zip)**，解压。
-- **Git**：安装 [Git](https://git-scm.com/downloads)，按 Release 页的版本标签下载。需要聊天自助更新时使用此方式。以下以 `v1.0.25` 为例，发布新版后替换标签：
+- **Git**：安装 [Git](https://git-scm.com/downloads)，按 Release 页的版本标签下载。需要聊天自助更新时使用此方式。以下以 `v1.1.0` 为例，发布新版后替换标签：
 
 ```bash
-git clone --branch v1.0.25 https://github.com/shikidmsh-rgb/mochibot.git
+git clone --branch v1.1.0 https://github.com/shikidmsh-rgb/mochibot.git
 cd mochibot
 ```
 
@@ -50,7 +50,7 @@ cd mochibot
 
 1. Windows 双击 `setup.bat`；macOS / Linux 在项目目录运行 `bash setup.sh`。
 2. 脚本自动创建运行环境并安装依赖。若提示缺少 Python 或版本过低，安装 [Python 3.11+](https://www.python.org/downloads/) 后重新运行；Windows 安装时勾选 **Add Python to PATH**。脚本不安装 Python 本身。
-3. 在浏览器打开 `http://127.0.0.1:8080`。
+3. 在浏览器打开 `http://127.0.0.1:8080`，按页面完成模型和消息平台配置即可开始聊天，无需手动创建 `.env` 或填写 `ADMIN_TOKEN`。
 
 服务器运行与后台访问见第 7 节。
 
@@ -64,7 +64,7 @@ cd mochibot
 
 Main 负责对话、判断和行动，以及 Core、记忆与关系的整理；Lite 负责分类、摘要和记忆提取。
 
-接口类型按服务商文档选择 Chat Completions、Responses 或 Claude 原生 Messages，
+接口类型按服务商文档选择 Chat Completions、Responses、Claude 原生 Messages 或 Gemini 原生（generateContent），
 不根据模型名字猜测。同接口换型号无需改代码；原有协议和明确设置的增强开关会保留。
 复制已有模型凭据时，也会带上其地址和接口类型，之后可独立调整。
 「测试」只调用所选接口，不自动尝试其他协议，也不验证可选缓存与工具增强。
@@ -115,7 +115,7 @@ core是最重要的agent核心！！！虽然他自己也会写但是靠谱度�
 | --- | --- |
 | 搜索 | 不配置 Key 时使用 Bing；支持 Tavily、百度千帆，Tavily 优先。可通过聊天调整技能配置。 |
 | 语义检索 | 在「模型」页配置 Embedding；不配置时仍可文字检索。 |
-| 图片生成 | 在「模型 → 图片生成」配置独立服务。目前仅支持微信普通聊天中生成并发送，不支持 Telegram 或主动消息。 |
+| 图片生成 | 在「模型 → 图片生成」配置独立服务。支持微信和 Telegram 普通聊天中生成并发送，不支持主动消息。 |
 | 个人扩展 | 默认允许 Mochi 保存资料、维护小指南和开发工具；开发开关在「设置 → 高级」。 |
 
 个人 Python 工具在本机执行，不是沙箱。关闭开发不影响已有资料和已安装工具。详见[个人扩展说明](https://github.com/shikidmsh-rgb/mochibot/blob/main/docs/extensions.md)。
@@ -146,9 +146,9 @@ core是最重要的agent核心！！！虽然他自己也会写但是靠谱度�
 
 **关闭**：「关闭 Agent」保留管理后台；在运行终端按 `Ctrl+C` 完整退出。浏览器页面关闭不影响运行，进程退出、电脑休眠或断网会影响服务。
 
-**备份**：完整退出后，复制项目目录中的 `data` 文件夹和 `.env` 文件。前者包含聊天、记忆、日记、扩展和数据库配置，后者包含平台凭据及基础配置。
+**备份**：完整退出后，复制项目目录中的整个 `data` 文件夹和 `.env` 文件。`data/` 包含聊天、记忆、日记、扩展、数据库以及对应的数据加密密钥（`data/.secret_key`），**必须完整备份，已有 `data/.secret_key` 不可随意删除或替换**；`.env` 可能包含消息平台 Token 及其他基础配置，需要一并备份。将完整的 `data/` 目录复制到另一台机器或新项目目录即可继续解密已有凭据。
 
-`.env` 中原有的 `ADMIN_TOKEN` 必须随备份保留，它同时用于解密已保存的凭据和未完成聊天的平台引用，不要替换或轮换已有值。主人聊天需要此加密根；缺失时只启动管理后台，不接收聊天。未完成的媒体请求只加密保留平台引用，不保存附件原件，处理完成或重置上下文后清理引用。
+`data/.secret_key` 在首次启动时自动生成，用于加密数据库中的模型 Key、技能凭据、微信上下文和未完成聊天的平台引用（主要保护单独泄露的数据库文件，不防护整个 `data/` 目录同时泄露的情况）。从旧版本升级时，首次启动会自动使用原有 `ADMIN_TOKEN` 将加密密钥一次性过渡到 `data/.secret_key`；完成后，`ADMIN_TOKEN` 仅用于远程管理后台认证，修改、新增或移除它都不会影响已保存的凭据。未完成的媒体请求只加密保留平台引用，不保存附件原件，处理完成或重置上下文后清理引用。
 
 聊天、图片和文件文字会发送给所选模型服务，搜索词会发送给搜索服务，不经过 MochiBot 官方服务器。「运行记录」保留 7 天的详细排障信息，可能包含私人对话；配置、备份和诊断资料均需按私人数据处理。
 
@@ -161,11 +161,11 @@ core是最重要的agent核心！！！虽然他自己也会写但是靠谱度�
 手动更新步骤：
 
 1. 完整退出，备份 `data` 和 `.env`，确认没有未提交的源码改动。
-2. 打开[最新正式版](https://github.com/shikidmsh-rgb/mochibot/releases/latest)，确认目标版本标签，在项目目录执行以下命令。将示例中的 `v1.0.25` 替换为目标标签：
+2. 打开[最新正式版](https://github.com/shikidmsh-rgb/mochibot/releases/latest)，确认目标版本标签，在项目目录执行以下命令。将示例中的 `v1.1.0` 替换为目标标签：
 
 ```bash
-git fetch origin tag v1.0.25
-git checkout --detach v1.0.25
+git fetch origin tag v1.1.0
+git checkout --detach v1.1.0
 ```
 
 3. Windows 运行 `setup.bat`，macOS / Linux 运行 `bash setup.sh`，安装依赖并启动。
@@ -190,7 +190,7 @@ WorkingDirectory=/path/to/mochibot
 ExecStart=/path/to/mochibot/.venv/bin/python /path/to/mochibot/scripts/start.py
 ```
 
-管理后台默认监听服务器的 `127.0.0.1:8080`。在本机建立 SSH 隧道：
+管理后台默认监听服务器的 `127.0.0.1:8080`，回环访问免认证。推荐在本机建立 SSH 隧道访问：
 
 ```bash
 ssh -L 8080:127.0.0.1:8080 user@your-server
@@ -198,9 +198,9 @@ ssh -L 8080:127.0.0.1:8080 user@your-server
 
 连接后在本机浏览器打开 `http://127.0.0.1:8080`。
 
-使用反向代理时，配置 HTTPS 并在代理层启用访问认证。后台信任回环连接，仅设置 `ADMIN_TOKEN` 不能保护通过本机反向代理转发的访问。
+远程后台认证属于可选的高级部署配置：若需直接监听非本机地址（如 `ADMIN_BIND=0.0.0.0`），必须在 `.env` 中手动设置 `ADMIN_TOKEN`（不会自动生成）；未配置 `ADMIN_TOKEN` 时，所有非本地请求都会被拒绝。使用反向代理时，配置 HTTPS 并在代理层启用访问认证。后台信任回环连接，仅设置 `ADMIN_TOKEN` 不能保护通过本机反向代理转发的访问。
 
-**Docker**：仓库中的 Compose 文件仅为基础示例，后台默认只监听容器内回环地址，后台写入的 `.env` 配置也未持久化到宿主机，尚不是完整的部署配置。Docker 不支持聊天自助更新。
+**Docker**：仓库中的 Compose 文件仅为基础示例，挂载的 `./data:/app/data` 同时持久化数据库和 `data/.secret_key`；后台默认只监听容器内回环地址，如需从容器外访问后台，请自行配置 `ADMIN_BIND=0.0.0.0` 与 `ADMIN_TOKEN`（并建议仅绑定宿主机回环或配合 HTTPS 反向代理）。后台写入的 `.env` 配置也未默认持久化到宿主机，尚不是完整的部署配置。Docker 不支持聊天自助更新。
 
 ## 常见问题
 

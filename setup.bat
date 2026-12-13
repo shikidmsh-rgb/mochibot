@@ -74,8 +74,8 @@ echo  Configure your API keys and bot token in the browser.
 echo  When done, click the start button in the admin portal.
 echo.
 echo  Cloud server? Use an SSH tunnel:
-echo       ssh -L 8080:localhost:8080 user@your-server-ip
-echo       Then open http://localhost:8080?token=YOUR_TOKEN
+echo       ssh -L 8080:127.0.0.1:8080 user@your-server-ip
+echo       Then open http://127.0.0.1:8080
 echo.
 
 .venv\Scripts\python.exe scripts\start.py --open-browser
