@@ -981,6 +981,7 @@ class GeminiProvider(LLMProvider):
 
     DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
     _thinking_level_unsupported: set[str] = set()
+    _minimal_level_unsupported: set[str] = set()
 
     def __init__(self, api_key: str, model: str, base_url: str = ""):
         register_secret(api_key)
@@ -1055,10 +1056,16 @@ class GeminiProvider(LLMProvider):
 
         use_budget_fallback = self._caps_key in self._thinking_level_unsupported
         if thinking is False:
-            return {"thinkingBudget": 0} if use_budget_fallback else {"thinkingLevel": "MINIMAL"}
+            if use_budget_fallback:
+                return {"thinkingBudget": 0}
+            level = "LOW" if self._caps_key in self._minimal_level_unsupported else "MINIMAL"
+            return {"thinkingLevel": level}
         effort = (getattr(config, "REASONING_EFFORT", "") or "").strip().lower()
         if effort in _GEMINI_THINKING_LEVELS and not use_budget_fallback:
-            return {"thinkingLevel": effort.upper()}
+            level = effort.upper()
+            if level == "MINIMAL" and self._caps_key in self._minimal_level_unsupported:
+                level = "LOW"
+            return {"thinkingLevel": level}
         if thinking is True and not use_budget_fallback:
             return {"thinkingLevel": "MEDIUM"}
         return None
@@ -1139,8 +1146,27 @@ class GeminiProvider(LLMProvider):
             if (
                 exc.status_code == 400
                 and isinstance(tc, dict)
+                and str(tc.get("thinkingLevel", "")).upper() == "MINIMAL"
+                and "minimal" in err_lower
+                and "thinking" in err_lower
+            ):
+                self._minimal_level_unsupported.add(self._caps_key)
+                retry_payload = deepcopy(payload)
+                retry_payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": "LOW"}
+                log.info(
+                    "Model %s does not accept thinkingLevel=MINIMAL; retrying with LOW",
+                    self._model,
+                )
+                data = _call(retry_payload)
+            elif (
+                exc.status_code == 400
+                and isinstance(tc, dict)
                 and "thinkingLevel" in tc
-                and ("thinkinglevel" in err_lower or "thinking_level" in err_lower)
+                and (
+                    "thinkinglevel" in err_lower
+                    or "thinking_level" in err_lower
+                    or "thinking level" in err_lower
+                )
             ):
                 self._thinking_level_unsupported.add(self._caps_key)
                 retry_payload = deepcopy(payload)

@@ -129,6 +129,38 @@ def test_gemini_request_multimodal_tools_thinking_and_fallback(monkeypatch):
     assert resp.cached_prompt_tokens == 80
     assert resp.total_tokens == 165
 
+    # MINIMAL rejected on Gemini 4 Neon -> retries once with LOW and caches capability
+    neon_bodies: list[dict] = []
+
+    def neon_handler(request: httpx.Request) -> httpx.Response:
+        b = json.loads(request.content.decode("utf-8"))
+        neon_bodies.append(b)
+        if b["generationConfig"]["thinkingConfig"].get("thinkingLevel") == "MINIMAL":
+            return httpx.Response(
+                400,
+                json={"error": {"message": "Thinking level MINIMAL is not supported for this model."}},
+            )
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"role": "model", "parts": [{"text": "pong"}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 2, "totalTokenCount": 7},
+            },
+        )
+
+    GeminiProvider._minimal_level_unsupported.clear()
+    neon = GeminiProvider(api_key="AIza-neon", model="gemini-4-neon")
+    neon._client = _mock_transport(neon_handler)
+    r_neon = neon.chat([{"role": "user", "content": "ping"}], thinking=False)
+    assert r_neon.content == "pong"
+    assert [b["generationConfig"]["thinkingConfig"] for b in neon_bodies] == [
+        {"thinkingLevel": "MINIMAL"},
+        {"thinkingLevel": "LOW"},
+    ]
+    # Second call directly uses LOW without hitting 400
+    neon.chat([{"role": "user", "content": "ping2"}], thinking=False)
+    assert neon_bodies[2]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "LOW"}
+
 
 def test_gemini_multiturn_thought_signature_and_parallel_tools(monkeypatch):
     monkeypatch.setattr(config, "REASONING_EFFORT", "high")
