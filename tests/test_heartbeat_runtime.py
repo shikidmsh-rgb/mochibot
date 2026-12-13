@@ -108,6 +108,7 @@ def test_free_time_plan_survives_restart_but_not_intervening_chat(monkeypatch):
 
 
 def test_cross_midnight_sleep_hours_and_wake_boundaries(monkeypatch):
+    import time
     from mochi.admin.admin_db import set_system_override
 
     tz = config.TZ
@@ -136,7 +137,10 @@ def test_cross_midnight_sleep_hours_and_wake_boundaries(monkeypatch):
     set_system_override("SLEEP_AFTER_HOUR", "1")
     set_system_override("WAKE_EARLIEST_HOUR", "8")
     set_system_override("FALLBACK_WAKE_HOUR", "10")
-    assert heartbeat._is_awake_hour(0)
+    # A freshly booted host may have a monotonic clock below the 60s cache TTL.
+    with monkeypatch.context() as clock:
+        clock.setattr(time, "monotonic", lambda: 12.0)
+        assert heartbeat._is_awake_hour(0)
     assert heartbeat._is_awake_hour(8)
     assert heartbeat._is_awake_hour(23)
     assert not heartbeat._is_awake_hour(1)

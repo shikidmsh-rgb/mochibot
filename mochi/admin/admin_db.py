@@ -407,7 +407,7 @@ def _cast_system(raw: str, type_name: str):
 # ── Cached system config reader ──────────────────────────────────────────
 
 _system_config_cache: dict[str, str] = {}
-_system_config_cache_time: float = 0.0
+_system_config_cache_time: float | None = None
 
 
 def get_system_config(key: str):
@@ -418,7 +418,8 @@ def get_system_config(key: str):
     global _system_config_cache, _system_config_cache_time
     import time as _time
     now = _time.monotonic()
-    if now - _system_config_cache_time > 60:
+    cached_at = _system_config_cache_time
+    if cached_at is None or now - cached_at > 60:
         try:
             _system_config_cache = get_system_overrides()
         except Exception:
@@ -442,7 +443,7 @@ def get_system_config(key: str):
 def invalidate_system_config_cache() -> None:
     """Force next get_system_config() call to re-read from DB."""
     global _system_config_cache_time
-    _system_config_cache_time = 0.0
+    _system_config_cache_time = None
 
 
 # ── Seed system config from .env ─────────────────────────────────────────

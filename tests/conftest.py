@@ -34,7 +34,7 @@ def isolated_state(tmp_path, monkeypatch):
     monkeypatch.setattr(skills, "_external_discovered", False)
     monkeypatch.setattr(skills, "_external_errors", {})
     monkeypatch.setattr(admin_db, "_system_config_cache", {})
-    monkeypatch.setattr(admin_db, "_system_config_cache_time", 0)
+    monkeypatch.setattr(admin_db, "_system_config_cache_time", None)
     monkeypatch.setattr(turn_tool_policy, "_session_toolboxes", {})
     monkeypatch.setattr(tool_policy, "_deny_set", set())
     monkeypatch.setattr(tool_policy, "_call_log", {})

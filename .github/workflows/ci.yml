@@ -16,9 +16,19 @@ jobs:
         python-version: ["3.11", "3.13"]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-python@v5
+      - name: Keep user data paths out of update packages
+        shell: bash
+        run: |
+          tracked=$(git ls-tree -r --name-only HEAD -- .env data)
+          if [ -n "$tracked" ]; then
+            echo "The updater will reject these tracked paths:"
+            echo "$tracked"
+            exit 1
+          fi
+
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
 
