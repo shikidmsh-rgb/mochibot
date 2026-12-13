@@ -235,3 +235,101 @@ async def test_only_authorized_complete_tool_calls_reach_execution(mock_llm_fact
     assert read_core() == "Keep this Core."
     with db._connect() as conn:
         assert conn.execute("SELECT id FROM memory_items").fetchone()[0] == memory_id
+
+
+@pytest.mark.asyncio
+async def test_free_time_preloads_workspace_and_telegram_image_paths(monkeypatch, mock_llm_factory):
+    from types import SimpleNamespace
+    from telegram.error import BadRequest, NetworkError
+
+    from mochi.main_runtime import MainRuntimeEntry
+    from mochi.skills.base import SkillContext
+    from mochi.skills.image_generation.handler import ImageGenerationSkill
+    from mochi.transport import DeliveryError, ImageAttachment
+    from mochi.transport import telegram as tg_mod
+
+    # 1. Free Time preloads browse_workspace & edit_workspace; ordinary chat does not.
+    client = mock_llm_factory([
+        make_response("Quietly browsing."),
+        make_response("Hi!"),
+    ])
+    await chat(
+        runtime_entry=MainRuntimeEntry(kind="free_time", user_id=1, channel_id=1, transport="telegram"),
+    )
+    ft_tools = {t["function"]["name"] for t in client.call_log[0]["tools"]}
+    assert {"browse_workspace", "edit_workspace"} <= ft_tools
+
+    await chat(IncomingMessage(
+        user_id=1, channel_id=1, transport="telegram", text="hi", owner_authorized=True,
+    ))
+    chat_tools = {t["function"]["name"] for t in client.call_log[1]["tools"]}
+    assert not ({"browse_workspace", "edit_workspace"} & chat_tools)
+
+    # 2. Telegram image generation skill & send_image_checked work end-to-end.
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0bIDATx\x9cc``\x00\x00\x00\x02\x00\x01"
+        b"\xe2!\xbc3\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    generated = ImageAttachment.from_bytes(png_bytes)
+    monkeypatch.setattr("mochi.skills.image_generation.handler.generate_image", lambda prompt: _async_return(generated))
+    img_res = await ImageGenerationSkill().execute(SkillContext(
+        trigger="tool_call", actor="main", user_id=1, source="chat",
+        transport="telegram", owner_authorized=True,
+        tool_name="generate_and_send_image", args={"prompt": "a cat"},
+    ))
+    assert img_res.success and img_res.image is generated
+
+    sent_photos = []
+
+    class FakeBot:
+        async def send_photo(self, *, chat_id, photo):
+            sent_photos.append((chat_id, photo.name, photo.read()))
+
+    transport = tg_mod.TelegramTransport()
+    transport._app = SimpleNamespace(bot=FakeBot())
+    await transport.send_image_checked(42, generated)
+    assert sent_photos == [(42, "generated.png", png_bytes)]
+
+    class RejectingBot:
+        async def send_photo(self, *, chat_id, photo):
+            raise BadRequest("bad photo")
+
+    transport._app = SimpleNamespace(bot=RejectingBot())
+    with pytest.raises(DeliveryError) as exc_info:
+        await transport.send_image_checked(42, generated)
+    assert exc_info.value.outcome == "delivery_rejected"
+
+    # 3. Telegram photo download retries transient NetworkError, never retries BadRequest.
+    monkeypatch.setattr(tg_mod, "TG_PHOTO_DOWNLOAD_ATTEMPTS", 3)
+    monkeypatch.setattr(tg_mod, "TG_PHOTO_RETRY_DELAY_S", 0.0)
+    calls = []
+
+    class FlakyFile:
+        async def download_as_bytearray(self, *, read_timeout=None):
+            return bytearray(png_bytes)
+
+    class FlakyBot:
+        async def get_file(self, file_id, *, read_timeout=None):
+            calls.append(file_id)
+            if len(calls) == 1:
+                raise NetworkError("transient disconnect")
+            return FlakyFile()
+
+    data = await tg_mod._download_telegram_photo(FlakyBot(), "file-1")
+    assert data == png_bytes and len(calls) == 2
+
+    bad_calls = []
+
+    class BadFileBot:
+        async def get_file(self, file_id, *, read_timeout=None):
+            bad_calls.append(file_id)
+            raise BadRequest("file_id invalid")
+
+    with pytest.raises(BadRequest):
+        await tg_mod._download_telegram_photo(BadFileBot(), "bad-file")
+    assert len(bad_calls) == 1
+
+
+async def _async_return(value):
+    return value

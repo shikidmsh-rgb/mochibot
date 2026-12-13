@@ -359,6 +359,29 @@ def replace_core(content: str, *, source: str = "admin") -> dict:
         return {"changed": True, **_stats(normalized)}
 
 
+def apply_core_edits(current: str, edits: object) -> str:
+    """Apply ordered exact-once text replacements to Core content."""
+    if not isinstance(edits, list) or not edits:
+        raise CoreError("edits must be a nonempty array of old_text/new_text replacements.")
+    updated = current
+    for index, edit in enumerate(edits, 1):
+        if not isinstance(edit, dict):
+            raise CoreError(f"edit {index} must be an object.")
+        old_text = edit.get("old_text")
+        new_text = edit.get("new_text")
+        if not isinstance(old_text, str) or not old_text:
+            raise CoreError(f"edit {index}: old_text must be a nonempty string.")
+        if not isinstance(new_text, str):
+            raise CoreError(f"edit {index}: new_text must be a string.")
+        count = updated.count(old_text)
+        if count != 1:
+            raise CoreError(
+                f"edit {index}: old_text must match exactly once; found {count}."
+            )
+        updated = updated.replace(old_text, new_text, 1)
+    return updated
+
+
 def replace_core_exact(
     *,
     expected_content: str,
@@ -374,6 +397,29 @@ def replace_core_exact(
                 "submit a fresh revision."
             )
         updated = _validate(content)
+        if updated == current:
+            return {"changed": False, "content": current, **_stats(current)}
+        _snapshot_unlocked(current, source)
+        _atomic_write(_core_path(), updated)
+        return {"changed": True, "content": updated, **_stats(updated)}
+
+
+def edit_core_exact(
+    *,
+    expected_content: str,
+    edits: object,
+    source: str = "main",
+) -> dict:
+    with _transaction():
+        _initialize_core_unlocked()
+        current = _core_path().read_text(encoding="utf-8").strip()
+        if current != expected_content.strip():
+            raise CoreConflictError(
+                "Core changed since this turn began. Read the current document and "
+                "submit a fresh revision."
+            )
+        edited = apply_core_edits(current, edits)
+        updated = _validate(edited)
         if updated == current:
             return {"changed": False, "content": current, **_stats(current)}
         _snapshot_unlocked(current, source)
@@ -446,6 +492,25 @@ def replace_dream_core_exact(
             json.dumps(receipt, ensure_ascii=False, indent=2),
         )
         return outcome
+
+
+def edit_dream_core_exact(
+    *,
+    user_id: int,
+    period_key: str,
+    expected_content: str,
+    edits: object,
+) -> str:
+    """Commit ordered local edits against the visible Core and Dream receipt."""
+    if not isinstance(expected_content, str):
+        raise CoreError("expected_content must be text.")
+    edited = apply_core_edits(expected_content.strip(), edits)
+    return replace_dream_core_exact(
+        user_id=user_id,
+        period_key=period_key,
+        expected_content=expected_content,
+        content=edited,
+    )
 
 
 def _initialize_core_unlocked() -> None:

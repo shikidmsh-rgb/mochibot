@@ -396,6 +396,9 @@ TG_AGGREGATE_ENABLED = _env_bool("TG_AGGREGATE_ENABLED", True)
 TG_STATUS_REACTIONS_ENABLED = _env_bool("TG_STATUS_REACTIONS_ENABLED", True)
 TG_STATUS_MESSAGE_ENABLED = _env_bool("TG_STATUS_MESSAGE_ENABLED", True)
 TG_STATUS_EDIT_INTERVAL_S = _env_float("TG_STATUS_EDIT_INTERVAL_S", 1.0)
+TG_PHOTO_DOWNLOAD_ATTEMPTS = max(1, _env_int("TG_PHOTO_DOWNLOAD_ATTEMPTS", 3))
+TG_PHOTO_RETRY_DELAY_S = max(0.0, _env_float("TG_PHOTO_RETRY_DELAY_S", 1.0))
+TG_PHOTO_READ_TIMEOUT_S = max(1.0, _env_float("TG_PHOTO_READ_TIMEOUT_S", 20.0))
 
 
 # ═══════════════════════════════════════════════════════════════════════════

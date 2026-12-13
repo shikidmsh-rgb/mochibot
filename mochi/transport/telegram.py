@@ -4,13 +4,14 @@ This is the default transport. Requires TELEGRAM_BOT_TOKEN in .env.
 """
 
 import asyncio
+import io
 import json
 import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from telegram import Update, ReactionTypeEmoji
-from telegram.error import BadRequest, Forbidden, TelegramError
+from telegram.error import BadRequest, Forbidden, NetworkError, TelegramError
 from telegram.ext import (
     Application, CommandHandler, MessageHandler,
     ContextTypes, filters,
@@ -26,6 +27,7 @@ from mochi.config import (
     TELEGRAM_BOT_TOKEN, set_owner_user_id,
     TG_BUBBLE_DELAY_S, TG_BUBBLE_MAX, TG_BUBBLE_DELIMITER,
     TG_BUBBLE_MIN_CHARS,
+    TG_PHOTO_DOWNLOAD_ATTEMPTS, TG_PHOTO_READ_TIMEOUT_S, TG_PHOTO_RETRY_DELAY_S,
     TG_STATUS_REACTIONS_ENABLED, TG_STATUS_MESSAGE_ENABLED,
     TG_STATUS_EDIT_INTERVAL_S,
 )
@@ -49,9 +51,40 @@ _TOOL_STATUS_LABELS: dict[str, str] = {
     "get_weather": "正在查天气…",
     "run_checkup": "正在检查…",
     "send_sticker": "正在选贴纸…",
+    "generate_and_send_image": "正在画图…",
     "request_tools": "正在加载工具…",
 }
 _TOOL_STATUS_DEFAULT = "正在处理…"
+
+
+async def _download_telegram_photo(
+    bot, file_id: str, *, wait_fn=None,
+) -> bytes:
+    """Download a Telegram photo with bounded retries for transient network errors."""
+    from mochi.conversation import checkpoint
+
+    attempts = max(1, int(TG_PHOTO_DOWNLOAD_ATTEMPTS))
+    attempt = 0
+    while True:
+        checkpoint()
+        attempt += 1
+        try:
+            get_file_coro = bot.get_file(file_id, read_timeout=TG_PHOTO_READ_TIMEOUT_S)
+            tg_file = await (wait_fn(get_file_coro) if wait_fn else get_file_coro)
+            checkpoint()
+            dl_coro = tg_file.download_as_bytearray(read_timeout=TG_PHOTO_READ_TIMEOUT_S)
+            data = bytes(await (wait_fn(dl_coro) if wait_fn else dl_coro))
+            checkpoint()
+            return data
+        except NetworkError as exc:
+            # BadRequest inherits NetworkError, but retrying a rejected file cannot help.
+            if isinstance(exc, BadRequest) or attempt >= attempts:
+                raise
+            log.warning(
+                "Telegram photo retrieval attempt %d/%d failed (%s); retrying",
+                attempt, attempts, type(exc).__name__,
+            )
+        await asyncio.sleep(TG_PHOTO_RETRY_DELAY_S * attempt)
 
 
 def _tool_label(tool_name: str | None) -> str:
@@ -237,6 +270,42 @@ class TelegramTransport(Transport):
         except Exception as e:
             log.error("Failed to send sticker: %s", e)
             return False
+
+    async def send_image_checked(
+        self, chat_id: int, image: ImageAttachment,
+        *, can_deliver: Callable[[], bool] | None = None,
+    ) -> None:
+        ensure_delivery_allowed(can_deliver)
+        if not self._app:
+            raise DeliveryError(
+                "telegram: bot not started", outcome="delivery_unavailable",
+            )
+        validated = ImageAttachment.from_bytes(image.data)
+        ext = {
+            "image/png": "png", "image/jpeg": "jpg",
+            "image/gif": "gif", "image/webp": "webp",
+        }.get(validated.media_type, "png")
+
+        async def _send():
+            buf = io.BytesIO(validated.data)
+            buf.name = f"generated.{ext}"
+            return await self._app.bot.send_photo(chat_id=chat_id, photo=buf)
+
+        try:
+            from mochi.conversation import deliver
+            await deliver(
+                "image", "", _send, rejected_errors=(BadRequest, Forbidden),
+            )
+        except DeliveryError:
+            raise
+        except (BadRequest, Forbidden) as exc:
+            raise DeliveryError(
+                f"telegram: {exc}", outcome="delivery_rejected",
+            ) from exc
+        except TelegramError as exc:
+            raise DeliveryError(
+                f"telegram: {exc}", outcome="delivery_unknown",
+            ) from exc
 
     async def _cmd_help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.message.reply_text(
@@ -476,8 +545,10 @@ class TelegramTransport(Transport):
         photo = update.message.photo[-1]
         if photo.file_size and photo.file_size > MAX_IMAGE_BYTES:
             raise ValueError("Telegram image exceeds the size limit")
-        file = await self._app.bot.get_file(photo.file_id)
-        image = ImageAttachment.from_bytes(bytes(await file.download_as_bytearray()))
+        data = await _download_telegram_photo(self._app.bot, photo.file_id)
+        if len(data) > MAX_IMAGE_BYTES:
+            raise ValueError("Telegram image exceeds the size limit")
+        image = ImageAttachment.from_bytes(data)
         return image, None
 
     async def _edit_reply_start(self, chat_id: int, message_id: int, text: str) -> None:
@@ -506,16 +577,20 @@ class TelegramTransport(Transport):
                 await update.message.reply_text("图片太大了，请发送 5 MB 以内的图片。")
                 return
             try:
-                tg_file = await wait_read(context.bot.get_file(photo.file_id))
-                data = bytes(await wait_read(tg_file.download_as_bytearray()))
-            except Exception as e:
+                data = await _download_telegram_photo(
+                    context.bot, photo.file_id, wait_fn=wait_read,
+                )
+            except (TelegramError, OSError) as e:
                 log.warning("Failed to download Telegram image: %s", e)
                 await update.message.reply_text("图片下载失败了，请重新发送一次。")
                 return
             if len(data) > MAX_IMAGE_BYTES:
                 await update.message.reply_text("图片太大了，请发送 5 MB 以内的图片。")
                 return
-            image = ImageAttachment(data=data, media_type="image/jpeg")
+            try:
+                image = ImageAttachment.from_bytes(data)
+            except ValueError:
+                image = ImageAttachment(data=data, media_type="image/jpeg")
 
         checkpoint()
         self._dispatch_state_signals()
@@ -569,6 +644,9 @@ class TelegramTransport(Transport):
                 if "not modified" not in str(e).lower():
                     log.debug("Status message update failed (ignored): %s", e)
 
+        async def send_generated_image(generated: ImageAttachment) -> None:
+            await self.send_image_checked(chat_id, generated)
+
         msg = IncomingMessage(
             user_id=user_id,
             channel_id=chat_id,
@@ -576,6 +654,7 @@ class TelegramTransport(Transport):
             transport="telegram",
             owner_authorized=True,
             image=image,
+            send_image=send_generated_image,
             on_interim=_on_interim,
         )
 

@@ -1,5 +1,6 @@
 """Memory skill — update Core and manage background-extracted memories."""
 
+from copy import deepcopy
 import logging
 
 from mochi.skills.base import Skill, SkillContext, SkillResult
@@ -10,12 +11,37 @@ from mochi.db import (
     list_memory_trash as db_list_trash,
     restore_memory_from_trash as db_restore_trash,
 )
-from mochi.core_store import CoreError, read_core, replace_core_exact
+from mochi.core_store import (
+    CoreError,
+    edit_core_exact,
+    read_core,
+    replace_core_exact,
+)
 
 log = logging.getLogger(__name__)
 
 
 class MemorySkill(Skill):
+
+    def get_tools(self) -> list[dict]:
+        definitions = deepcopy(super().get_tools())
+        for definition in definitions:
+            if definition.get("function", {}).get("name") == "update_core":
+                props = definition["function"]["parameters"]["properties"]
+                if "edits" in props:
+                    props["edits"].update({
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "old_text": {"type": "string", "minLength": 1},
+                                "new_text": {"type": "string"},
+                            },
+                            "required": ["old_text", "new_text"],
+                            "additionalProperties": False,
+                        },
+                    })
+        return definitions
 
     async def execute(self, context: SkillContext) -> SkillResult:
         tool = context.tool_name
@@ -54,12 +80,28 @@ class MemorySkill(Skill):
                     output="Core update context is unavailable. Try again next turn.",
                     success=False,
                 )
-            try:
-                result = replace_core_exact(
-                    expected_content=expected_content,
-                    content=args.get("content", ""),
-                    source="main",
+            has_content = "content" in args and args.get("content") is not None
+            has_edits = "edits" in args and args.get("edits") is not None
+            if has_content == has_edits:
+                return SkillResult(
+                    output="Provide either content (full rewrite) or edits (atomic local replacements), not both.",
+                    success=False,
                 )
+            try:
+                if has_edits:
+                    result = edit_core_exact(
+                        expected_content=expected_content,
+                        edits=args.get("edits"),
+                        source="main",
+                    )
+                else:
+                    if not isinstance(args.get("content"), str):
+                        raise CoreError("content must be a string.")
+                    result = replace_core_exact(
+                        expected_content=expected_content,
+                        content=args["content"],
+                        source="main",
+                    )
             except CoreError as e:
                 current = read_core()
                 return SkillResult(

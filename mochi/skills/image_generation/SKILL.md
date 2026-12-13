@@ -2,7 +2,6 @@
 name: image_generation
 description: "生成并发送图片"
 type: tool
-exclude_transports: [telegram]
 ---
 
 ## Tools

@@ -978,7 +978,7 @@ async def _chat(
     image_generation_available = bool(
         message is not None
         and runtime_entry is None
-        and transport == "wechat"
+        and transport in {"wechat", "telegram"}
         and message.owner_authorized
         and message.send_image is not None
         and (turn_plan.router_enabled or turn_plan.request_tools_enabled)
@@ -1021,6 +1021,13 @@ async def _chat(
         tools = skill_registry.get_tools_by_load(
             "resident", transport=transport,
         )
+        tools.extend(skill_registry.get_tools_by_tool_names(
+            ["browse_workspace", "edit_workspace"], transport=transport,
+        ))
+        tools = list({
+            tool["function"]["name"]: tool
+            for tool in tools
+        }.values())
         if escalation_available:
             from mochi.request_tools import REQUEST_TOOLS_DEF
             tools.append(REQUEST_TOOLS_DEF)

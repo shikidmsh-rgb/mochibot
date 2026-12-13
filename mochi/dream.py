@@ -12,6 +12,7 @@ from mochi.db import (
 )
 from mochi.core_store import (
     CoreError,
+    edit_dream_core_exact,
     get_core_stats,
     has_dream_core_update,
     read_core,
@@ -48,7 +49,8 @@ _CORE_DEFINITION = {
     "function": {
         "name": CORE_TOOL,
         "description": (
-            "提交当前 Core 的完整修订。当前估算用量与上限见 core_budget；超限不写入。"
+            "修订当前 Core：局部改动传 edits，整篇整理传 content（二选一）。"
+            "当前估算用量与上限见 core_budget；超限不写入。"
             "写入检查可见版本并保留快照；"
             "每个 Dream 批次最多成功一次，重试不重复写入。"
         ),
@@ -57,10 +59,23 @@ _CORE_DEFINITION = {
             "properties": {
                 "content": {
                     "type": "string",
-                    "description": "整理后的完整 Core 文本。",
+                    "description": "整理后的完整 Core 文本（与 edits 二选一）。",
+                },
+                "edits": {
+                    "type": "array",
+                    "minItems": 1,
+                    "description": "按顺序执行的局部原子替换列表（与 content 二选一）。",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "old_text": {"type": "string", "minLength": 1},
+                            "new_text": {"type": "string"},
+                        },
+                        "required": ["old_text", "new_text"],
+                        "additionalProperties": False,
+                    },
                 },
             },
-            "required": ["content"],
             "additionalProperties": False,
         },
     },
@@ -574,9 +589,9 @@ class DreamSession:
         )
 
     async def _update_core(self, args: dict) -> SkillResult:
-        if set(args) != {"content"}:
+        if set(args) not in ({"content"}, {"edits"}):
             return SkillResult(
-                output="Dream Core update accepts the revised complete document.",
+                output="Dream Core update accepts either content (full document) or edits (atomic local replacements), not both.",
                 success=False,
             )
         if self.core_succeeded:
@@ -585,13 +600,24 @@ class DreamSession:
                 success=False,
             )
         try:
-            outcome = await asyncio.to_thread(
-                replace_dream_core_exact,
-                user_id=self.user_id,
-                period_key=self.context.period_key,
-                expected_content=self.expected_core,
-                content=args["content"],
-            )
+            if "edits" in args:
+                outcome = await asyncio.to_thread(
+                    edit_dream_core_exact,
+                    user_id=self.user_id,
+                    period_key=self.context.period_key,
+                    expected_content=self.expected_core,
+                    edits=args["edits"],
+                )
+            else:
+                if not isinstance(args.get("content"), str):
+                    raise CoreError("content must be a string.")
+                outcome = await asyncio.to_thread(
+                    replace_dream_core_exact,
+                    user_id=self.user_id,
+                    period_key=self.context.period_key,
+                    expected_content=self.expected_core,
+                    content=args["content"],
+                )
         except CoreError as exc:
             return SkillResult(
                 output=f"Dream Core update rejected: {exc}",

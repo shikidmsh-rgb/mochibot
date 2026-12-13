@@ -8,11 +8,12 @@ locked: true
 ## Tools
 
 ### update_core (resident)
-修订每轮都能看到的长期关系认知。Core 是一份简短的自由文本，不是日记；提交整理后的完整文档即可。Core 不能改变作息、时区或 Free Time 上限；这些运行设置使用 `manage_settings`。
+修订每轮都能看到的长期关系认知。Core 是一份简短的自由文本，不是日记；局部改动传 `edits`，需要整篇整理时传 `content`（二选一）。Core 不能改变作息、时区或 Free Time 上限；这些运行设置使用 `manage_settings`。
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| content | string | yes | 修订后的完整 Core 文本 |
+| content | string | no | 整理后的完整 Core 文本（与 `edits` 二选一） |
+| edits | array | no | 原子局部替换列表，每项包含 `old_text`（在当前 Core 中精确匹配一次）和 `new_text`（与 `content` 二选一） |
 
 ### recall_memory (on_demand)
 搜索已保存的用户记忆。
@@ -57,7 +58,7 @@ locked: true
 - **update_core 每轮都可用**：Main 只维护每轮常驻的稳定 Core
 - 具体 Memory Items 由后台 Lite 按聊天批次整理；Main 不直接创建条目
 - Core 是持续修订的文档，不是事件流水账；新事实优先合并到已有表达，不得重复整段用户画像或创建同名 H1 区块
-- 写入时提交整理后的完整文档；保持重要认识，删掉过时或重复表达
+- 局部更新优先用 `edits` 精确替换，大幅整理或重构时再提交完整 `content`；保持重要认识，删掉过时或重复表达
 - 若系统提示 Core 已变化，重新读取后再提交当前版本
 - 超出预算会拒绝，不会截断
 - 管理类操作（recall / list / delete / stats / view_core / trash）按需通过 `request_tools(skills=["memory"])` 申请

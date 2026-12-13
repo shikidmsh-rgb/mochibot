@@ -10,7 +10,7 @@ class ImageGenerationSkill(Skill):
             return SkillResult(output="Unknown image tool", success=False)
         if (
             context.actor != "main" or context.source != "chat"
-            or context.transport != "wechat" or not context.owner_authorized
+            or context.transport not in {"wechat", "telegram"} or not context.owner_authorized
         ):
             return SkillResult(
                 output="当前无法发送图片；未调用生图服务。",
