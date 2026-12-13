@@ -34,6 +34,25 @@ def usage_units(usage: dict | None, protocol: str) -> dict:
         inputs = [result[key] for key in ("input", "cache_read", "cache_write")]
         result["input_total"] = sum(inputs) if all(value is not None for value in inputs) else None
         return result
+    if protocol == "generateContent":
+        total = _count(usage.get("promptTokenCount"))
+        result["input_total"] = total
+        candidates = _count(usage.get("candidatesTokenCount"))
+        thoughts = _count(usage.get("thoughtsTokenCount"))
+        result["reasoning"] = thoughts
+        if candidates is not None or thoughts is not None:
+            result["output"] = (candidates or 0) + (thoughts or 0)
+        cache_read = _count(usage.get("cachedContentTokenCount"))
+        result["cache_read"] = cache_read
+        if cache_read is not None:
+            result["cache_write"] = 0
+            if total is not None:
+                result["input"] = total - cache_read
+                if result["input"] < 0:
+                    raise ValueError("Cache token counts exceed total input")
+        elif total is not None:
+            result["input"] = total
+        return result
     if protocol not in {"chat.completions.create", "responses.create"}:
         return result
     responses = protocol == "responses.create"

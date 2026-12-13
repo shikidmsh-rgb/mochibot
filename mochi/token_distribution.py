@@ -71,7 +71,7 @@ def cache_fingerprint(request: dict) -> dict:
     def digest(value) -> str:
         return hashlib.sha256(_json(value).encode("utf-8")).hexdigest()
 
-    inputs = request.get("messages", request.get("input", []))
+    inputs = request.get("messages", request.get("input", request.get("contents", [])))
     if not isinstance(inputs, list):
         inputs = [inputs]
     leading_system = []
@@ -80,6 +80,15 @@ def cache_fingerprint(request: dict) -> dict:
             break
         leading_system.append(item)
     tools = request.get("tools") or []
+    tool_names = []
+    for tool in tools:
+        if isinstance(tool, dict) and isinstance(tool.get("functionDeclarations"), list):
+            tool_names.extend(
+                decl.get("name") for decl in tool["functionDeclarations"]
+                if isinstance(decl, dict)
+            )
+        elif isinstance(tool, dict):
+            tool_names.append(tool.get("function", tool).get("name"))
     chain = hashlib.sha256()
     prefixes = []
     for item in inputs:
@@ -89,9 +98,11 @@ def cache_fingerprint(request: dict) -> dict:
         prefixes.append(chain.hexdigest())
     return {
         "tools": digest(tools),
-        "tool_order": digest([tool.get("function", tool).get("name") for tool in tools]),
+        "tool_order": digest(tool_names),
         "system": digest({
-            "system": request.get("system"), "instructions": request.get("instructions"),
+            "system": request.get("system"),
+            "instructions": request.get("instructions"),
+            "systemInstruction": request.get("systemInstruction"),
             "leading_messages": leading_system,
         }),
         "input_prefixes": prefixes,
@@ -100,7 +111,13 @@ def cache_fingerprint(request: dict) -> dict:
             for key in ("prompt_cache_key", "prompt_cache_options", "prompt_cache_retention", "cache_control")
         },
         "anthropic_beta": (request.get("extra_headers") or {}).get("anthropic-beta"),
-        "reasoning": request.get("reasoning", (request.get("extra_body") or {}).get("thinking")),
+        "reasoning": request.get(
+            "reasoning",
+            (request.get("extra_body") or {}).get(
+                "thinking",
+                (request.get("generationConfig") or {}).get("thinkingConfig"),
+            ),
+        ),
     }
 
 
@@ -183,7 +200,21 @@ def capture_request(request: dict, sources: list[TextSource]) -> dict:
                 content(block, f"{path}[{index}]", source, role=role)
         elif isinstance(value, dict):
             kind = value.get("type", "")
-            if kind in {
+            if "inlineData" in value:
+                opaque(value, path, f"{source}.image")
+            elif "functionCall" in value:
+                fc = value["functionCall"]
+                name = fc.get("name", "unknown") if isinstance(fc, dict) else "unknown"
+                structured(value, path, f"tool_call.{name}")
+            elif "functionResponse" in value:
+                fr = value["functionResponse"]
+                name = fr.get("name", "unknown") if isinstance(fr, dict) else "unknown"
+                structured(fr.get("response") if isinstance(fr, dict) else fr, f"{path}.functionResponse", f"tool_result.{name}")
+            elif value.get("thought") is True and "text" in value:
+                text(value["text"], f"{path}.text", "reasoning")
+                if "thoughtSignature" in value:
+                    opaque(value["thoughtSignature"], f"{path}.thoughtSignature", "reasoning.signature")
+            elif kind in {
                 "image", "image_url", "input_image", "input_audio", "audio",
                 "input_file", "file", "redacted_thinking",
             }:
@@ -221,7 +252,12 @@ def capture_request(request: dict, sources: list[TextSource]) -> dict:
     for key in ("system", "instructions"):
         if key in request:
             content(request[key], key, "system", role="system")
-    for key in ("messages", "input"):
+    if isinstance(request.get("systemInstruction"), dict):
+        content(
+            request["systemInstruction"].get("parts"),
+            "systemInstruction.parts", "system", role="system",
+        )
+    for key in ("messages", "input", "contents"):
         values = request.get(key)
         if values is None:
             continue
@@ -245,15 +281,26 @@ def capture_request(request: dict, sources: list[TextSource]) -> dict:
             if role == "tool":
                 call_id = message.get("tool_call_id", "unknown")
                 source = f"tool_result.{call_names.get(call_id, call_id)}"
-            content(message.get("content"), f"{path}.content", source, role=role)
+            if "parts" in message and "content" not in message:
+                content(message.get("parts"), f"{path}.parts", source, role=role)
+            else:
+                content(message.get("content"), f"{path}.content", source, role=role)
             if message.get("reasoning_content") is not None:
                 text(message["reasoning_content"], f"{path}.reasoning_content", "reasoning")
             for call_index, call in enumerate(message.get("tool_calls") or []):
                 name = call.get("function", {}).get("name", "unknown")
                 structured(call, f"{path}.tool_calls[{call_index}]", f"tool_call.{name}")
     for index, tool in enumerate(request.get("tools") or []):
-        name = tool.get("function", tool).get("name", "unknown")
-        structured(tool, f"tools[{index}]", f"tool_schema.{name}")
+        if isinstance(tool, dict) and isinstance(tool.get("functionDeclarations"), list):
+            for decl_index, decl in enumerate(tool["functionDeclarations"]):
+                name = decl.get("name", "unknown") if isinstance(decl, dict) else "unknown"
+                structured(
+                    decl, f"tools[{index}].functionDeclarations[{decl_index}]",
+                    f"tool_schema.{name}",
+                )
+        else:
+            name = tool.get("function", tool).get("name", "unknown")
+            structured(tool, f"tools[{index}]", f"tool_schema.{name}")
     for key in ("response_format", "text"):
         if key in request:
             structured(request[key], key, "output_format")
@@ -297,7 +344,12 @@ def record_request(request: dict, sources: list[TextSource]) -> dict:
 
 def record_usage(distribution: dict, response) -> None:
     try:
-        usage = response.get("usage") if isinstance(response, dict) else getattr(response, "usage", None)
+        if isinstance(response, dict):
+            usage = response.get("usage")
+            if usage is None:
+                usage = response.get("usageMetadata")
+        else:
+            usage = getattr(response, "usage", None)
         if hasattr(usage, "model_dump"):
             usage = usage.model_dump(mode="json")
         if usage is not None and not isinstance(usage, dict):

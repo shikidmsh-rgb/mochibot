@@ -17,8 +17,8 @@ import re
 from abc import ABC, abstractmethod
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Any, TypedDict
-from urllib.parse import urlsplit, urlunsplit
+from typing import Any, NotRequired, TypedDict
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
@@ -45,6 +45,7 @@ MODEL_PROTOCOL_PROVIDERS = {
     "chat_completions": "openai",
     "responses": "openai",
     "messages": "anthropic",
+    "gemini": "gemini",
 }
 
 
@@ -67,6 +68,7 @@ class ToolCallDict(TypedDict):
     name: str
     arguments: object
     argument_error: str | None
+    extra_content: NotRequired[dict]
 
 
 @dataclass
@@ -270,12 +272,20 @@ def _parse_openai_tool_calls(choice) -> list[ToolCallDict]:
                 argument_error = "arguments were not valid JSON"
             else:
                 argument_error = None
-            tool_calls.append({
+            entry: ToolCallDict = {
                 "id": tc.id,
                 "name": tc.function.name,
                 "arguments": parsed_args,
                 "argument_error": argument_error,
-            })
+            }
+            extra_content = getattr(tc, "extra_content", None)
+            if extra_content is None:
+                model_extra = getattr(tc, "model_extra", None)
+                if isinstance(model_extra, dict):
+                    extra_content = model_extra.get("extra_content")
+            if isinstance(extra_content, dict) and extra_content:
+                entry["extra_content"] = deepcopy(extra_content)
+            tool_calls.append(entry)
     return tool_calls
 
 
@@ -954,6 +964,425 @@ class AnthropicProvider(LLMProvider):
         return converted
 
 
+class GeminiAPIError(RuntimeError):
+    """HTTP error raised by the native Gemini generateContent endpoint."""
+
+    def __init__(self, status_code: int, message: str, *, body: Any = None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.body = body
+
+
+_GEMINI_THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high", "xhigh"})
+
+
+class GeminiProvider(LLMProvider):
+    """Native Google Gemini REST API (v1beta generateContent) provider."""
+
+    DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+    _thinking_level_unsupported: set[str] = set()
+
+    def __init__(self, api_key: str, model: str, base_url: str = ""):
+        register_secret(api_key)
+        self._api_key = api_key
+        self._model = model.strip()
+        normalized = (base_url or self.DEFAULT_BASE_URL).strip().rstrip("/")
+        path_lower = urlsplit(normalized).path.rstrip("/").lower()
+        if path_lower.endswith("/openai") or ":generatecontent" in path_lower:
+            raise ValueError(
+                "Native Gemini protocol requires the API root URL (e.g. "
+                "https://generativelanguage.googleapis.com/v1beta), not /openai "
+                "or a :generateContent path"
+            )
+        self._base_url = normalized
+        self._client = httpx.Client(timeout=_HTTP_TIMEOUT)
+
+    def provider_name(self) -> str:
+        return "gemini"
+
+    @property
+    def supports_thinking_control(self) -> bool:
+        return True
+
+    def _model_path(self) -> str:
+        model_id = self._model.removeprefix("models/")
+        return f"{self._base_url}/models/{quote(model_id, safe='')}:generateContent"
+
+    @property
+    def _caps_key(self) -> str:
+        return f"{self._base_url}::{self._model}"
+
+    def _post_generate_content(
+        self, *, timeout_seconds: float | None = None, model: str = "", **body: Any,
+    ) -> dict:
+        del model  # Recorded in trace kwargs; model sits in the REST URL path.
+        timeout = (
+            httpx.Timeout(timeout_seconds)
+            if timeout_seconds is not None
+            else self._client.timeout
+        )
+        response = self._client.post(
+            self._model_path(),
+            headers={
+                "x-goog-api-key": self._api_key,
+                "Content-Type": "application/json",
+            },
+            json=body,
+            timeout=timeout,
+        )
+        if response.status_code >= 400:
+            try:
+                err_body = response.json()
+            except ValueError:
+                err_body = response.text
+            detail = (
+                err_body.get("error", {}).get("message")
+                if isinstance(err_body, dict) and isinstance(err_body.get("error"), dict)
+                else str(err_body)[:500]
+            )
+            raise GeminiAPIError(
+                response.status_code,
+                f"Gemini API error {response.status_code}: {detail}",
+                body=err_body,
+            )
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise ValueError("Gemini API returned a non-object JSON payload")
+        return payload
+
+    def _thinking_config(self, thinking: bool | None) -> dict | None:
+        from mochi import config
+
+        use_budget_fallback = self._caps_key in self._thinking_level_unsupported
+        if thinking is False:
+            return {"thinkingBudget": 0} if use_budget_fallback else {"thinkingLevel": "MINIMAL"}
+        effort = (getattr(config, "REASONING_EFFORT", "") or "").strip().lower()
+        if effort in _GEMINI_THINKING_LEVELS and not use_budget_fallback:
+            return {"thinkingLevel": effort.upper()}
+        if thinking is True and not use_budget_fallback:
+            return {"thinkingLevel": "MEDIUM"}
+        return None
+
+    def chat(self, messages: list[dict], tools: list[dict] | None = None,
+             temperature: float | None = None, max_tokens: int = 2048,
+             json_mode: bool = False, *, thinking: bool | None = None,
+             main_turn: ResponsesTurn | AnthropicTurn | None = None,
+             timeout_seconds: float | None = None) -> LLMResponse:
+        if main_turn is not None:
+            raise ValueError("This provider does not support OpenAI/Anthropic native payloads")
+        if timeout_seconds is not None and (
+            not math.isfinite(timeout_seconds) or timeout_seconds <= 0
+        ):
+            raise ValueError("Request timeout must be finite and positive")
+
+        system_chunks: list[str] = []
+        conversation: list[dict] = []
+        for m in messages:
+            if m["role"] == "system":
+                content_val = m.get("content", "")
+                if isinstance(content_val, str) and content_val:
+                    system_chunks.append(content_val)
+            else:
+                conversation.append(m)
+
+        payload: dict[str, Any] = {
+            "contents": self._convert_messages(conversation),
+        }
+        if system_chunks:
+            from mochi.runtime_trace import joined_system_token_source
+            system_text = "\n".join(system_chunks).strip()
+            if system_text:
+                joined_system_token_source(messages, system_text)
+                payload["systemInstruction"] = {"parts": [{"text": system_text}]}
+
+        if tools:
+            payload["tools"] = self._convert_tools(tools)
+
+        gen_config: dict[str, Any] = {"maxOutputTokens": max_tokens}
+        thinking_cfg = self._thinking_config(thinking)
+        if thinking_cfg is not None:
+            gen_config["thinkingConfig"] = thinking_cfg
+        # Gemini 3/4 thinking models degrade with low temperature (0.0/0.1) used
+        # by mechanical Lite callers; keep default temperature when thinking is controlled.
+        if temperature is not None and not (thinking is False and temperature < 1.0):
+            gen_config["temperature"] = temperature
+        if json_mode:
+            gen_config["responseMimeType"] = "application/json"
+        payload["generationConfig"] = gen_config
+
+        receipt: dict = {}
+        effective_timeout = (
+            httpx.Timeout(timeout_seconds)
+            if timeout_seconds is not None
+            else self._client.timeout
+        )
+
+        def _call(req_payload: dict) -> dict:
+            return sdk_call(
+                lambda **kw: self._post_generate_content(
+                    timeout_seconds=timeout_seconds, **kw,
+                ),
+                protocol="generateContent",
+                provider="gemini",
+                endpoint=self._base_url,
+                client_timeout=effective_timeout,
+                receipt=receipt,
+                model=self._model,
+                **req_payload,
+            )
+
+        try:
+            data = _call(payload)
+        except GeminiAPIError as exc:
+            err_lower = str(exc).lower()
+            tc = payload.get("generationConfig", {}).get("thinkingConfig")
+            if (
+                exc.status_code == 400
+                and isinstance(tc, dict)
+                and "thinkingLevel" in tc
+                and ("thinkinglevel" in err_lower or "thinking_level" in err_lower)
+            ):
+                self._thinking_level_unsupported.add(self._caps_key)
+                retry_payload = deepcopy(payload)
+                if thinking is False:
+                    retry_payload["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
+                else:
+                    retry_payload["generationConfig"].pop("thinkingConfig", None)
+                log.info(
+                    "Model %s does not accept thinkingLevel; retrying with fallback",
+                    self._model,
+                )
+                data = _call(retry_payload)
+            else:
+                raise
+
+        return self._parse_response(
+            data, json_mode=json_mode, usage_span_id=receipt.get("span_id"),
+        )
+
+    def _parse_response(
+        self, data: dict, *, json_mode: bool, usage_span_id: str | None,
+    ) -> LLMResponse:
+        candidates = data.get("candidates") or []
+        candidate = candidates[0] if isinstance(candidates, list) and candidates else {}
+        if not isinstance(candidate, dict):
+            candidate = {}
+        content_obj = candidate.get("content")
+        raw_parts = (
+            content_obj.get("parts", [])
+            if isinstance(content_obj, dict) and isinstance(content_obj.get("parts"), list)
+            else []
+        )
+
+        text_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        tool_calls: list[ToolCallDict] = []
+        fc_index = 0
+        for part in raw_parts:
+            if not isinstance(part, dict):
+                continue
+            if part.get("thought") is True:
+                if isinstance(part.get("text"), str):
+                    reasoning_parts.append(part["text"])
+                continue
+            if isinstance(part.get("text"), str):
+                text_parts.append(part["text"])
+            fc = part.get("functionCall")
+            if isinstance(fc, dict):
+                fc_name = fc.get("name", "")
+                fc_id = fc.get("id") or f"gemini_call_{fc_index}"
+                fc_index += 1
+                args = fc.get("args")
+                if args is None:
+                    args = {}
+                if isinstance(args, dict):
+                    argument_error = None
+                else:
+                    args = None
+                    argument_error = "arguments were not an object"
+                tool_calls.append({
+                    "id": str(fc_id),
+                    "name": str(fc_name),
+                    "arguments": args,
+                    "argument_error": argument_error,
+                })
+
+        content = "".join(text_parts)
+        if json_mode and content:
+            content = extract_json(content)
+
+        finish_reason = str(candidate.get("finishReason") or "")
+        # Gemini uses finishReason="STOP" even when returning functionCall parts.
+        tool_calls_complete = bool(tool_calls) and finish_reason in ("STOP", "TOOL_CALLS", "")
+
+        usage = data.get("usageMetadata") if isinstance(data.get("usageMetadata"), dict) else {}
+        prompt_tokens = int(usage.get("promptTokenCount") or 0)
+        candidates_tokens = int(usage.get("candidatesTokenCount") or 0)
+        thoughts_raw = usage.get("thoughtsTokenCount")
+        reasoning_tokens = int(thoughts_raw) if thoughts_raw is not None else None
+        completion_tokens = candidates_tokens + (reasoning_tokens or 0)
+        total_tokens = int(usage.get("totalTokenCount") or (prompt_tokens + completion_tokens))
+        cached_raw = usage.get("cachedContentTokenCount")
+        cached_prompt_tokens = int(cached_raw) if cached_raw is not None else None
+
+        return LLMResponse(
+            content=content,
+            reasoning_content="".join(reasoning_parts),
+            response_items=deepcopy(raw_parts),
+            tool_calls=tool_calls,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            model=self._model,
+            finish_reason=finish_reason,
+            tool_calls_complete=tool_calls_complete,
+            reasoning_tokens=reasoning_tokens,
+            cached_prompt_tokens=cached_prompt_tokens,
+            usage_span_id=usage_span_id,
+        )
+
+    @staticmethod
+    def _convert_tools(openai_tools: list[dict]) -> list[dict]:
+        """Convert OpenAI function tools to Gemini functionDeclarations."""
+        declarations = []
+        for t in openai_tools:
+            func = t.get("function", {})
+            decl: dict[str, Any] = {
+                "name": func.get("name", ""),
+                "description": func.get("description", ""),
+            }
+            params = func.get("parameters")
+            if params is not None:
+                decl["parametersJsonSchema"] = params
+            declarations.append(decl)
+        return [{"functionDeclarations": declarations}]
+
+    @staticmethod
+    def _convert_messages(messages: list[dict]) -> list[dict]:
+        """Convert OpenAI-format conversation history to Gemini contents."""
+        converted: list[dict] = []
+        # call_id -> (func_name, has_provider_id)
+        call_meta: dict[str, tuple[str, bool]] = {}
+
+        def _append(role: str, parts: list[dict]) -> None:
+            if not parts:
+                return
+            if converted and converted[-1]["role"] == role:
+                converted[-1]["parts"].extend(parts)
+            else:
+                converted.append({"role": role, "parts": parts})
+
+        i = 0
+        while i < len(messages):
+            m = messages[i]
+            role = m["role"]
+
+            if role == "assistant" and "response_items" in m and isinstance(m["response_items"], list):
+                raw_parts = deepcopy(m["response_items"])
+                fc_parts = [
+                    p["functionCall"]
+                    for p in raw_parts
+                    if isinstance(p, dict) and isinstance(p.get("functionCall"), dict)
+                ]
+                tcs = m.get("tool_calls") or []
+                for idx, fc in enumerate(fc_parts):
+                    fc_name = str(fc.get("name", ""))
+                    if fc.get("id"):
+                        call_meta[str(fc["id"])] = (fc_name, True)
+                    elif idx < len(tcs) and tcs[idx].get("id"):
+                        call_meta[str(tcs[idx]["id"])] = (fc_name, False)
+                    else:
+                        call_meta[f"gemini_call_{idx}"] = (fc_name, False)
+                _append("model", raw_parts)
+                i += 1
+
+            elif role == "assistant" and "tool_calls" in m:
+                parts: list[dict] = []
+                if m.get("content"):
+                    parts.append({"text": str(m["content"])})
+                for tc in m["tool_calls"]:
+                    func = tc.get("function", {})
+                    args = func.get("arguments", "{}")
+                    if isinstance(args, str):
+                        try:
+                            args = json.loads(args)
+                        except json.JSONDecodeError as exc:
+                            raise ValueError(
+                                "Cannot convert malformed tool arguments to Gemini format"
+                            ) from exc
+                    if not isinstance(args, dict):
+                        raise ValueError("Gemini tool arguments must be an object")
+                    call_id = str(tc.get("id", ""))
+                    func_name = str(func.get("name", ""))
+                    fc_obj: dict[str, Any] = {"name": func_name, "args": args}
+                    if call_id:
+                        fc_obj["id"] = call_id
+                        call_meta[call_id] = (func_name, True)
+                    part: dict[str, Any] = {"functionCall": fc_obj}
+                    sig = (
+                        ((tc.get("extra_content") or {}).get("google") or {})
+                        .get("thought_signature")
+                    )
+                    if isinstance(sig, str) and sig:
+                        part["thoughtSignature"] = sig
+                    parts.append(part)
+                _append("model", parts)
+                i += 1
+
+            elif role == "tool":
+                response_parts: list[dict] = []
+                while i < len(messages) and messages[i]["role"] == "tool":
+                    tm = messages[i]
+                    call_id = str(tm.get("tool_call_id", ""))
+                    func_name, has_provider_id = call_meta.get(
+                        call_id, (str(tm.get("name", "")) or "unknown", bool(call_id)),
+                    )
+                    raw_content = tm.get("content", "")
+                    resp_obj: dict[str, Any]
+                    if isinstance(raw_content, dict):
+                        resp_obj = raw_content
+                    elif isinstance(raw_content, str):
+                        try:
+                            parsed = json.loads(raw_content)
+                        except (ValueError, TypeError):
+                            resp_obj = {"result": raw_content}
+                        else:
+                            resp_obj = parsed if isinstance(parsed, dict) else {"result": parsed}
+                    else:
+                        resp_obj = {"result": raw_content}
+                    fr: dict[str, Any] = {"name": func_name, "response": resp_obj}
+                    if has_provider_id and call_id:
+                        fr["id"] = call_id
+                    response_parts.append({"functionResponse": fr})
+                    i += 1
+                _append("user", response_parts)
+
+            else:
+                gemini_role = "model" if role == "assistant" else "user"
+                content = m.get("content", "")
+                parts = []
+                if isinstance(content, list):
+                    for block in content:
+                        if not isinstance(block, dict):
+                            continue
+                        if block.get("type") == "text":
+                            parts.append({"text": block.get("text", "")})
+                        elif block.get("type") == "image_url":
+                            media_type, data = _decode_data_image(block)
+                            parts.append({
+                                "inlineData": {
+                                    "mimeType": media_type,
+                                    "data": base64.b64encode(data).decode("ascii"),
+                                }
+                            })
+                elif isinstance(content, str) and content:
+                    parts.append({"text": content})
+                _append(gemini_role, parts)
+                i += 1
+
+        return converted
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # Factory
 # ═══════════════════════════════════════════════════════════════════════════
@@ -989,10 +1418,12 @@ def _make_client(
         )
     elif provider == "anthropic":
         client = AnthropicProvider(api_key=api_key, model=model, base_url=base_url)
+    elif provider == "gemini":
+        client = GeminiProvider(api_key=api_key, model=model, base_url=base_url)
     else:
         raise ValueError(
             f"Unknown provider: {provider!r}. "
-            "Supported: openai (including compatible APIs) and anthropic"
+            "Supported: openai (including compatible APIs), anthropic, and gemini"
         )
     client.native_options = options
     return client

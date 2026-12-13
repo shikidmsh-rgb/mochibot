@@ -49,6 +49,14 @@ def model_facts(
         used = _count(_field(usage, "output_tokens"))
         limit = _count(request.get("max_tokens"))
         verified_limit = host == "api.anthropic.com"
+    elif protocol == "generateContent":
+        candidates = _field(response, "candidates", []) or []
+        reason = _field(candidates[0], "finishReason") if candidates else None
+        g_usage = _field(response, "usageMetadata")
+        used = _count(_field(g_usage, "candidatesTokenCount"))
+        gen_cfg = _field(request, "generationConfig") or {}
+        limit = _count(_field(gen_cfg, "maxOutputTokens"))
+        verified_limit = host == "generativelanguage.googleapis.com"
     elif protocol == "embeddings.create":
         reason = "completed" if _field(response, "data") is not None else None
 
@@ -62,11 +70,15 @@ def terminal_facts(
     *, reason: str | None, used: int | None, limit: int | None,
     verified_limit: bool, operation_id: str,
 ) -> dict:
-    if reason in {"stop", "tool_calls", "completed", "end_turn", "tool_use", "stop_sequence"}:
+    if reason in {"stop", "tool_calls", "completed", "end_turn", "tool_use", "stop_sequence", "STOP"}:
         outcome = "completed"
-    elif reason in {"length", "max_tokens", "max_output_tokens"}:
+    elif reason in {"length", "max_tokens", "max_output_tokens", "MAX_TOKENS"}:
         outcome = "truncated"
-    elif reason in {"error", "failed", "cancelled", "incomplete", "content_filter", "refusal"}:
+    elif reason in {
+        "error", "failed", "cancelled", "incomplete", "content_filter", "refusal",
+        "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
+        "MALFORMED_FUNCTION_CALL",
+    }:
         outcome = "failed"
     else:
         outcome = "unknown"

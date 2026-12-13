@@ -281,6 +281,7 @@ select.form-input { cursor:pointer; }
         <option value="chat_completions" data-provider="openai">Chat Completions</option>
         <option value="responses" data-provider="openai">Responses</option>
         <option value="messages" data-provider="anthropic">Claude 原生 Messages</option>
+        <option value="gemini" data-provider="gemini">Gemini 原生 generateContent</option>
       </select>
       <div style="font-size:11px;color:var(--text-soft);margin-top:4px">按服务商文档选择。模型名不受名单限制；更换模型不会自动更换接口。</div>
     </div>
@@ -1986,13 +1987,13 @@ async function loadSystem() {
 const VENDOR_PRESETS = [
   { vendor: 'openai',    label: 'OpenAI',    compatibleLabel: 'OpenAI-compatible', provider: 'openai', apiProtocol: 'responses', baseUrl: '', placeholder: 'gpt-4o' },
   { vendor: 'deepseek',  label: 'DeepSeek',  provider: 'openai', apiProtocol: 'chat_completions', baseUrl: 'https://api.deepseek.com/v1', placeholder: 'deepseek-chat', fixedBaseUrl: true },
-  { vendor: 'gemini',    label: 'Gemini',    provider: 'openai', apiProtocol: 'chat_completions', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/', placeholder: 'gemini-2.5-flash', fixedBaseUrl: true },
+  { vendor: 'gemini',    label: 'Gemini',    provider: 'gemini', apiProtocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', placeholder: 'gemini-4-neon' },
   { vendor: 'anthropic', label: 'Anthropic', provider: 'anthropic', apiProtocol: 'messages', baseUrl: '', placeholder: 'claude-sonnet-4-20250514' },
   { vendor: 'compatible', label: 'OpenAI-compatible', provider: 'openai', apiProtocol: 'chat_completions', baseUrl: '', placeholder: '' },
 ];
 
 function modelProtocolLabel(protocol) {
-  return {chat_completions: 'Chat Completions', responses: 'Responses', messages: 'Claude Messages'}[protocol] || protocol || '未选择';
+  return {chat_completions: 'Chat Completions', responses: 'Responses', messages: 'Claude Messages', gemini: 'Gemini 原生'}[protocol] || protocol || '未选择';
 }
 
 const EMB_VENDOR_PRESETS = [
@@ -2033,6 +2034,7 @@ function resolveVendorLabel(provider, baseUrl, presets) {
     }
   }
   if (provider === 'anthropic') return 'Anthropic';
+  if (provider === 'gemini') return 'Gemini';
   if (provider === 'openai') {
     const generic = presets.find(p => p.provider === 'openai' && !p.baseUrl);
     if (!url) return generic ? generic.label : 'OpenAI';
@@ -2058,6 +2060,7 @@ function resolveVendorKey(provider, baseUrl, presets) {
     }
   }
   if (provider === 'anthropic') return 'anthropic';
+  if (provider === 'gemini') return 'gemini';
   if (provider === 'none') return 'none';
   if (provider === 'openai' && !url) return 'openai';
   if (provider === 'openai') return 'compatible';
@@ -2255,7 +2258,7 @@ function onVendorChange() {
   onProtocolChange();
   urlEl.readOnly = !!preset.fixedBaseUrl;
   // Auto-fill base_url only if current value is empty or was auto-filled last time
-  if (preset.fixedBaseUrl || preset.vendor === 'openai' || preset.vendor === 'anthropic'
+  if (preset.fixedBaseUrl || preset.vendor === 'openai' || preset.vendor === 'anthropic' || preset.vendor === 'gemini'
       || !urlEl.value || urlEl.value === _lastAutoBaseUrl) {
     urlEl.value = preset.baseUrl;
     _lastAutoBaseUrl = preset.baseUrl;
@@ -2272,10 +2275,16 @@ function onVendorChange() {
     if (modelEl.value === _lastAutoModel) modelEl.value = '';
     _lastAutoModel = '';
   }
-  if (preset.vendor === 'compatible' || preset.vendor === 'anthropic') {
-    urlEl.placeholder = preset.vendor === 'anthropic' ? 'https://api.example.com' : 'https://api.example.com/v1';
+  if (preset.vendor === 'compatible' || preset.vendor === 'anthropic' || preset.vendor === 'gemini') {
+    urlEl.placeholder = preset.vendor === 'anthropic'
+      ? 'https://api.example.com'
+      : preset.vendor === 'gemini'
+        ? 'https://generativelanguage.googleapis.com/v1beta'
+        : 'https://api.example.com/v1';
     urlHelp.style.display = 'block';
-    urlHelp.textContent = '填写 HTTPS API 根地址，不要包含 /chat/completions、/responses 或 /messages。Claude 原生地址不带末尾 /v1；留空使用官方接口。';
+    urlHelp.textContent = preset.vendor === 'gemini'
+      ? '填写 Gemini 原生 v1beta 根地址（不要加 /openai 或 :generateContent）；支持中转代理地址，留空使用官方接口。'
+      : '填写 HTTPS API 根地址，不要包含 /chat/completions、/responses 或 /messages。Claude 原生地址不带末尾 /v1；留空使用官方接口。';
   } else {
     urlEl.placeholder = 'https://...';
     urlHelp.style.display = 'none';

@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 
 _VALID_TIERS = frozenset({"lite", "main"})
 _TIER_ORDER = ("main", "lite")
-_VALID_PROVIDERS = frozenset({"openai", "anthropic"})
+_VALID_PROVIDERS = frozenset({"openai", "anthropic", "gemini"})
 
 __KEEP__ = "__KEEP__"
 
@@ -48,6 +48,7 @@ def _is_supported_model(
         parsed = urlsplit(normalized)
         hostname = parsed.hostname or ""
         port = parsed.port
+        path_lower = parsed.path.rstrip("/").lower()
         return (
             parsed.scheme == "https"
             and bool(hostname)
@@ -57,7 +58,8 @@ def _is_supported_model(
             and parsed.password is None
             and not parsed.query
             and not parsed.fragment
-            and not parsed.path.rstrip("/").lower().endswith(("/chat/completions", "/responses", "/messages"))
+            and not path_lower.endswith(("/chat/completions", "/responses", "/messages"))
+            and not (provider == "gemini" and (path_lower.endswith("/openai") or ":generatecontent" in path_lower))
         )
     except ValueError:
         return False

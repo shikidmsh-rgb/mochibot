@@ -423,6 +423,7 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         conn.execute(
             "UPDATE model_registry SET api_protocol=CASE "
             "WHEN provider='anthropic' THEN 'messages' "
+            "WHEN provider='gemini' THEN 'gemini' "
             "WHEN provider='openai' AND lower(trim(model)) IN "
             "('gpt-5.6-sol','gpt-6-astra','gpt-6-sol') THEN 'responses' "
             "ELSE 'chat_completions' END"

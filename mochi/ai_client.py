@@ -1773,6 +1773,11 @@ async def _chat(
                             separators=(",", ":"),
                         ),
                     },
+                    **(
+                        {"extra_content": tc["extra_content"]}
+                        if tc.get("extra_content")
+                        else {}
+                    ),
                 }
                 for tc in response.tool_calls
             ]
