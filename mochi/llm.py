@@ -1565,8 +1565,9 @@ class GeminiProvider(LLMProvider):
                         ((tc.get("extra_content") or {}).get("google") or {})
                         .get("thought_signature")
                     )
-                    if isinstance(sig, str) and sig:
-                        part["thoughtSignature"] = sig
+                    part["thoughtSignature"] = (
+                        sig if isinstance(sig, str) and sig else "skip_thought_signature_validator"
+                    )
                     parts.append(part)
                 _append("model", parts)
                 i += 1

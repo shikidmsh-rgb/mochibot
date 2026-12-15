@@ -234,6 +234,20 @@ def test_gemini_multiturn_thought_signature_and_parallel_tools(monkeypatch):
         ],
     }
 
+    # Historical tool_calls without response_items or signature receive official sentinel
+    hist = GeminiProvider._convert_messages([
+        {"role": "user", "content": "hi"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "old_1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}},
+            ],
+        },
+        {"role": "tool", "tool_call_id": "old_1", "content": "ok"},
+    ])
+    assert hist[1]["parts"][0]["thoughtSignature"] == "skip_thought_signature_validator"
+
 
 def test_gemini_rejects_openai_compat_url_and_admin_registry_works(monkeypatch):
     with pytest.raises(ValueError, match="/openai"):
