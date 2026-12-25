@@ -275,9 +275,9 @@ select.form-input { cursor:pointer; }
     <h3 id="model-modal-title">添加模型</h3>
     <div class="form-group"><label class="form-label">名称</label><input class="form-input" id="mm-name" placeholder="例如 my-gpt4o"></div>
     <div class="form-group"><label class="form-label">服务商</label>
-      <select class="form-input" id="mm-vendor" onchange="onVendorChange()"><option value="openai">OpenAI</option><option value="deepseek">DeepSeek</option><option value="gemini">Gemini</option><option value="anthropic">Anthropic</option><option value="compatible">OpenAI-compatible</option></select>
+      <select class="form-input" id="mm-vendor" onchange="onVendorChange()"><option value="openai">OpenAI</option><option value="chatgpt_oauth">ChatGPT 订阅（Plus / Pro）</option><option value="deepseek">DeepSeek</option><option value="gemini">Gemini</option><option value="anthropic">Anthropic</option><option value="compatible">OpenAI-compatible</option></select>
     </div>
-    <div class="form-group"><label class="form-label">接口类型</label>
+    <div class="form-group" id="mm-protocol-group"><label class="form-label">接口类型</label>
       <select class="form-input" id="mm-api-protocol" onchange="onProtocolChange()">
         <option value="chat_completions" data-provider="openai">Chat Completions</option>
         <option value="responses" data-provider="openai">Responses</option>
@@ -286,7 +286,14 @@ select.form-input { cursor:pointer; }
       </select>
       <div style="font-size:11px;color:var(--text-soft);margin-top:4px">按服务商文档选择。模型名不受名单限制；更换模型不会自动更换接口。</div>
     </div>
-    <div class="form-group"><label class="form-label">模型</label><input class="form-input" id="mm-model" placeholder="例如 gpt-4o"></div>
+    <div class="form-group" id="mm-oauth-notice" style="display:none">
+      <div id="mm-oauth-status-box" style="font-size:12px;padding:10px 12px;border-radius:8px;background:var(--bg-soft,#f6f6f7);color:var(--text-soft)"></div>
+    </div>
+    <div class="form-group" id="mm-oauth-model-group" style="display:none"><label class="form-label">订阅可用模型</label>
+      <select class="form-input" id="mm-oauth-model-select" onchange="onOAuthModelSelect()"></select>
+      <div style="font-size:11px;color:var(--text-soft);margin-top:4px">自动从已登录的 ChatGPT 账号拉取；接口自动固定为官方 Responses 流式协议。</div>
+    </div>
+    <div class="form-group" id="mm-model-group"><label class="form-label">模型</label><input class="form-input" id="mm-model" placeholder="例如 gpt-4o"></div>
     <div class="form-group" id="mm-credential-mode-group"><label class="form-label">凭据方式</label>
       <select class="form-input" id="mm-credential-mode" onchange="onCredentialModeChange()">
         <option value="new">填写新 API Key</option>
@@ -1986,11 +1993,12 @@ async function loadSystem() {
 // Page 1: Models
 // ═══════════════════════════════════════════
 const VENDOR_PRESETS = [
-  { vendor: 'openai',    label: 'OpenAI',    compatibleLabel: 'OpenAI-compatible', provider: 'openai', apiProtocol: 'responses', baseUrl: '', placeholder: 'gpt-4o' },
-  { vendor: 'deepseek',  label: 'DeepSeek',  provider: 'openai', apiProtocol: 'chat_completions', baseUrl: 'https://api.deepseek.com/v1', placeholder: 'deepseek-chat', fixedBaseUrl: true },
-  { vendor: 'gemini',    label: 'Gemini',    provider: 'gemini', apiProtocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', placeholder: 'gemini-4-neon' },
-  { vendor: 'anthropic', label: 'Anthropic', provider: 'anthropic', apiProtocol: 'messages', baseUrl: '', placeholder: 'claude-sonnet-4-20250514' },
-  { vendor: 'compatible', label: 'OpenAI-compatible', provider: 'openai', apiProtocol: 'chat_completions', baseUrl: '', placeholder: '' },
+  { vendor: 'openai',    label: 'OpenAI',    compatibleLabel: 'OpenAI-compatible', provider: 'openai', apiProtocol: 'responses', authType: 'api_key', baseUrl: '', placeholder: 'gpt-4o' },
+  { vendor: 'chatgpt_oauth', label: 'ChatGPT 订阅', provider: 'openai', apiProtocol: 'responses', authType: 'chatgpt_oauth', baseUrl: 'https://api.openai.com/v1', placeholder: '', fixedBaseUrl: true },
+  { vendor: 'deepseek',  label: 'DeepSeek',  provider: 'openai', apiProtocol: 'chat_completions', authType: 'api_key', baseUrl: 'https://api.deepseek.com/v1', placeholder: 'deepseek-chat', fixedBaseUrl: true },
+  { vendor: 'gemini',    label: 'Gemini',    provider: 'gemini', apiProtocol: 'gemini', authType: 'api_key', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', placeholder: 'gemini-4-neon' },
+  { vendor: 'anthropic', label: 'Anthropic', provider: 'anthropic', apiProtocol: 'messages', authType: 'api_key', baseUrl: '', placeholder: 'claude-sonnet-4-20250514' },
+  { vendor: 'compatible', label: 'OpenAI-compatible', provider: 'openai', apiProtocol: 'chat_completions', authType: 'api_key', baseUrl: '', placeholder: '' },
 ];
 
 function modelProtocolLabel(protocol) {
@@ -2075,16 +2083,154 @@ let _modelCredentialSources = [];
 let _lastAutoBaseUrl = '';  // tracks auto-filled base_url to detect manual edits
 let _lastAutoModel = '';
 let _modelOptionsProtocol = null;
+let _chatgptOAuthStatus = null;
+let _chatgptOAuthModels = [];
+
+window.addEventListener('message', event => {
+  const data = event?.data;
+  if (!data || data.type !== 'mochi-chatgpt-oauth') return;
+  if (data.ok) {
+    showToast('✅ ChatGPT 订阅账号已连接');
+    _chatgptOAuthStatus = data.status || null;
+    _chatgptOAuthModels = [];
+    loaded.advanced = false;
+    loaded.settings = false;
+    if (document.getElementById('page-advanced')?.classList.contains('active')) loadAdvanced();
+    else if (document.getElementById('page-settings')?.classList.contains('active')) loadSettings();
+    if (document.getElementById('model-modal')?.classList.contains('open')
+        && document.getElementById('mm-vendor')?.value === 'chatgpt_oauth') {
+      loadChatGPTOAuthModalModels();
+    }
+  } else {
+    showToast('ChatGPT 授权失败：' + (data.error || '未知错误'));
+  }
+});
+
+async function startChatGPTOAuth(btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const port = location.port || (location.protocol === 'https:' ? '443' : '80');
+    const redirectUri = (location.hostname === '127.0.0.1' || location.hostname === 'localhost')
+      ? `http://127.0.0.1:${port}/api/auth/chatgpt/callback`
+      : '';
+    const res = await api('POST', '/auth/chatgpt/start', redirectUri ? {redirect_uri: redirectUri} : {});
+    window.open(res.authorize_url, 'mochi_chatgpt_oauth', 'width=560,height=720');
+    const manualBox = document.getElementById('chatgpt-oauth-manual');
+    if (manualBox) manualBox.style.display = 'block';
+    showToast('已打开 OpenAI 授权页面，请完成登录');
+  } catch (e) {
+    showToast('启动登录失败：' + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function completeChatGPTOAuthManual(btn) {
+  const input = document.getElementById('chatgpt-oauth-callback-input');
+  const callbackUrl = (input?.value || '').trim();
+  if (!callbackUrl) return showToast('请粘贴回调链接');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api('POST', '/auth/chatgpt/complete', {callback_url: callbackUrl});
+    _chatgptOAuthStatus = res.status || null;
+    _chatgptOAuthModels = [];
+    if (input) input.value = '';
+    showToast('✅ ChatGPT 订阅账号已连接');
+    loaded.advanced = false;
+    loaded.settings = false;
+    await loadAdvanced();
+  } catch (e) {
+    showToast('完成连接失败：' + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function disconnectChatGPTOAuth() {
+  if (!confirm('确定断开 ChatGPT 订阅账号？已注册的订阅模型不会删除，但在重新登录前无法调用。')) return;
+  try {
+    await api('DELETE', '/auth/chatgpt');
+    _chatgptOAuthStatus = {connected: false, ready: false};
+    _chatgptOAuthModels = [];
+    showToast('已断开 ChatGPT 订阅账号');
+    loaded.advanced = false;
+    loaded.settings = false;
+    await loadAdvanced();
+  } catch (e) {
+    showToast('断开失败：' + e.message);
+  }
+}
+
+function openChatGPTOAuthModelModal() {
+  openModelModal(null, null);
+  document.getElementById('mm-vendor').value = 'chatgpt_oauth';
+  onVendorChange();
+}
+
+async function loadChatGPTOAuthModalModels(selectedSlug) {
+  const statusBox = document.getElementById('mm-oauth-status-box');
+  const selectGroup = document.getElementById('mm-oauth-model-group');
+  const selectEl = document.getElementById('mm-oauth-model-select');
+  const modelEl = document.getElementById('mm-model');
+  if (!statusBox || !selectEl) return;
+  statusBox.innerHTML = '正在检查 ChatGPT 订阅状态...';
+  selectGroup.style.display = 'none';
+  try {
+    const st = await api('GET', '/auth/chatgpt/status');
+    _chatgptOAuthStatus = st;
+    if (!st.ready) {
+      statusBox.innerHTML = st.reauth_required
+        ? '⚠️ ChatGPT 订阅登录已过期，请重新授权。<div style="margin-top:8px"><button class="btn btn-primary btn-sm" type="button" onclick="startChatGPTOAuth(this)">重新登录 ChatGPT</button></div>'
+        : '尚未连接 ChatGPT Plus / Pro 订阅账号。<div style="margin-top:8px"><button class="btn btn-primary btn-sm" type="button" onclick="startChatGPTOAuth(this)">使用 ChatGPT 订阅登录</button></div>';
+      return;
+    }
+    statusBox.innerHTML = `✅ 已连接 ChatGPT 订阅${st.account_email ? '（' + esc(st.account_email) + '）' : ''} · 额度受个人订阅窗口与周上限约束。`;
+    const res = await api('GET', '/auth/chatgpt/models');
+    const items = res.models || [];
+    _chatgptOAuthModels = items;
+    if (items.length > 0) {
+      selectEl.replaceChildren(...items.map(item =>
+        new Option(`${item.display_name} (${item.slug})`, item.slug)
+      ));
+      const target = selectedSlug || modelEl.value.trim();
+      if (target && items.some(x => x.slug === target)) {
+        selectEl.value = target;
+      } else if (target) {
+        selectEl.add(new Option(target, target), 0);
+        selectEl.value = target;
+      }
+      selectGroup.style.display = 'block';
+      onOAuthModelSelect();
+    } else {
+      statusBox.innerHTML += '<div style="margin-top:4px">未拉取到模型目录，可直接在下方填写模型 slug。</div>';
+    }
+  } catch (e) {
+    statusBox.innerHTML = `⚠️ 获取 ChatGPT 订阅信息失败：${esc(e.message)}`;
+  }
+}
+
+function onOAuthModelSelect() {
+  const selectEl = document.getElementById('mm-oauth-model-select');
+  const modelEl = document.getElementById('mm-model');
+  const nameEl = document.getElementById('mm-name');
+  if (!selectEl || !selectEl.value) return;
+  modelEl.value = selectEl.value;
+  if (!_modelEditName && (!nameEl.value.trim() || nameEl.value.startsWith('chatgpt-'))) {
+    nameEl.value = 'chatgpt-' + selectEl.value;
+  }
+}
 
 async function loadAdvanced() {
   const el = document.getElementById('advanced-content');
   try {
-    const [models, tiers, embCfg, imageCfg] = await Promise.all([
+    const [models, tiers, embCfg, imageCfg, oauthStatus] = await Promise.all([
       api('GET','/models'),
       api('GET','/tiers'),
       api('GET','/embedding/config'),
       api('GET','/images/config'),
+      api('GET','/auth/chatgpt/status').catch(() => ({connected: false, ready: false})),
     ]);
+    _chatgptOAuthStatus = oauthStatus;
     let html = '<p style="font-size:13px;color:var(--text-soft);margin-bottom:16px">管理模型服务、自定义接口与语义检索。正常使用通常无需调整这里。</p>';
 
     html += '<div class="card"><div class="card-title">Agent 模型</div>';
@@ -2101,18 +2247,52 @@ async function loadAdvanced() {
     }
     html += '</div>';
 
+    // ChatGPT Subscription OAuth Card
+    const oauthBadge = oauthStatus.ready
+      ? '<span class="badge badge-ok" style="margin-left:8px">已连接</span>'
+      : oauthStatus.reauth_required
+        ? '<span class="badge badge-warn" style="margin-left:8px">需重新登录</span>'
+        : '<span class="badge badge-gray" style="margin-left:8px">未连接</span>';
+    html += `<div class="card"><div class="card-title">ChatGPT 订阅账号（Plus / Pro）${oauthBadge}</div>
+      <p style="font-size:12px;color:var(--text-soft);margin-bottom:10px">通过 OpenAI 官方 Sign in with ChatGPT 直接使用个人 Plus / Pro 订阅额度，无需单独购买 API Key。受订阅窗口与每周上限约束；如果 Plus 额度紧张，建议 Lite 仍使用便宜 API 模型。</p>`;
+    if (oauthStatus.ready) {
+      html += `<div style="font-size:13px;margin-bottom:10px">当前账号：<strong>${esc(oauthStatus.account_email || 'ChatGPT 订阅用户')}</strong></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-primary btn-sm" onclick="openChatGPTOAuthModelModal()">+ 从订阅添加模型</button>
+          <button class="btn btn-ghost btn-sm" onclick="startChatGPTOAuth(this)">重新授权</button>
+          <button class="btn btn-ghost btn-sm" style="color:var(--danger)" onclick="disconnectChatGPTOAuth()">断开连接</button>
+        </div>`;
+    } else {
+      html += `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <button class="btn btn-primary btn-sm" onclick="startChatGPTOAuth(this)">${oauthStatus.reauth_required ? '重新登录 ChatGPT' : '使用 ChatGPT 订阅登录'}</button>
+        </div>`;
+    }
+    html += `<details id="chatgpt-oauth-manual" style="margin-top:10px;font-size:12px;color:var(--text-soft)">
+        <summary style="cursor:pointer">远端部署 / 无法自动回跳？手动粘贴回调链接</summary>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <input class="form-input" id="chatgpt-oauth-callback-input" placeholder="粘贴跳转后的 http://127.0.0.1:.../api/auth/chatgpt/callback?code=... 完整地址">
+          <button class="btn btn-primary btn-sm" onclick="completeChatGPTOAuthManual(this)">完成连接</button>
+        </div>
+      </details></div>`;
+
     // Model Registry
     html += '<div class="card"><div class="card-title">模型注册表</div>';
     if (models.length === 0) {
       html += '<p style="color:var(--text-soft);font-size:13px">还没有注册模型。添加一个开始使用。</p>';
     } else {
-      html += '<table class="tbl"><tr><th>名称</th><th>服务商</th><th>模型</th><th>Key</th><th></th></tr>';
+      html += '<table class="tbl"><tr><th>名称</th><th>服务商</th><th>模型</th><th>凭据</th><th></th></tr>';
       for (const m of models) {
+        const isOAuth = m.auth_type === 'chatgpt_oauth';
+        const vendorBadge = isOAuth ? 'ChatGPT 订阅' : resolveVendorLabel(m.provider, m.base_url);
+        const protoLabel = isOAuth ? 'Responses · 订阅 OAuth' : modelProtocolLabel(m.api_protocol);
+        const credBadge = isOAuth
+          ? (m.api_key_set ? '<span class="badge badge-ok">订阅已连接</span>' : '<span class="badge badge-warn">未登录</span>')
+          : (m.api_key_set ? '<span class="badge badge-ok">已设置</span>' : '<span class="badge badge-warn">未设置</span>');
         html += `<tr>
           <td><strong>${esc(m.name)}</strong></td>
-          <td><span class="badge ${m.supported?'badge-info':'badge-warn'}">${esc(resolveVendorLabel(m.provider, m.base_url))}</span><div style="font-size:11px;color:var(--text-soft)">${esc(modelProtocolLabel(m.api_protocol))}</div></td>
+          <td><span class="badge ${m.supported?'badge-info':'badge-warn'}">${esc(vendorBadge)}</span><div style="font-size:11px;color:var(--text-soft)">${esc(protoLabel)}</div></td>
           <td>${esc(m.model)}</td>
-          <td>${m.api_key_set?'<span class="badge badge-ok">已设置</span>':'<span class="badge badge-warn">未设置</span>'}</td>
+          <td>${credBadge}</td>
           <td style="text-align:right">
             <button class="btn btn-ghost btn-sm" data-model-action="edit" data-model-name="${esc(m.name)}">编辑</button>
             <button class="btn btn-ghost btn-sm" data-model-action="test" data-model-name="${esc(m.name)}">测试</button>
@@ -2248,15 +2428,39 @@ function onVendorChange() {
   const sel = document.getElementById('mm-vendor');
   const preset = VENDOR_PRESETS.find(v => v.vendor === sel.value);
   if (!preset) return;
+  const isOAuth = preset.authType === 'chatgpt_oauth';
   const urlEl = document.getElementById('mm-baseurl');
   const urlHelp = document.getElementById('mm-baseurl-help');
   const modelEl = document.getElementById('mm-model');
   const protocolEl = document.getElementById('mm-api-protocol');
+  const protocolGroup = document.getElementById('mm-protocol-group');
+  const oauthNotice = document.getElementById('mm-oauth-notice');
+  const oauthModelGroup = document.getElementById('mm-oauth-model-group');
+  const nativeGroup = document.getElementById('mm-native-options');
+
   for (const option of protocolEl.options) {
     option.disabled = option.dataset.provider !== preset.provider;
   }
   protocolEl.value = preset.apiProtocol;
   onProtocolChange();
+  if (isOAuth) {
+    protocolGroup.style.display = 'none';
+    oauthNotice.style.display = 'block';
+    nativeGroup.style.display = 'none';
+    for (const id of ['mm-explicit-cache', 'mm-additional-tools', 'mm-deferred-tools']) {
+      document.getElementById(id).checked = false;
+    }
+    urlEl.readOnly = true;
+    urlEl.value = preset.baseUrl;
+    _lastAutoBaseUrl = preset.baseUrl;
+    modelEl.placeholder = '例如 gpt-6.3-astra';
+    refreshCredentialSources();
+    loadChatGPTOAuthModalModels(modelEl.value.trim());
+    return;
+  }
+  protocolGroup.style.display = 'block';
+  oauthNotice.style.display = 'none';
+  oauthModelGroup.style.display = 'none';
   urlEl.readOnly = !!preset.fixedBaseUrl;
   // Auto-fill base_url only if current value is empty or was auto-filled last time
   if (preset.fixedBaseUrl || preset.vendor === 'openai' || preset.vendor === 'anthropic' || preset.vendor === 'gemini'
@@ -2351,6 +2555,14 @@ function refreshCredentialSources() {
   const mode = document.getElementById('mm-credential-mode');
   const copyOption = document.getElementById('mm-existing-mode');
   const sourceSelect = document.getElementById('mm-credential-source');
+  const vendor = document.getElementById('mm-vendor').value;
+  if (vendor === 'chatgpt_oauth') {
+    modeGroup.style.display = 'none';
+    document.getElementById('mm-apikey-group').style.display = 'none';
+    document.getElementById('mm-credential-source-group').style.display = 'none';
+    document.getElementById('mm-baseurl-group').style.display = 'none';
+    return;
+  }
   if (_modelEditName) {
     modeGroup.style.display = 'none';
     onCredentialModeChange();
@@ -2358,9 +2570,8 @@ function refreshCredentialSources() {
   }
 
   modeGroup.style.display = 'block';
-  const vendor = document.getElementById('mm-vendor').value;
   const sources = _modelCredentialSources.filter(m =>
-    m.api_key_set && resolveVendorKey(m.provider, m.base_url) === vendor
+    m.auth_type !== 'chatgpt_oauth' && m.api_key_set && resolveVendorKey(m.provider, m.base_url) === vendor
   );
   sourceSelect.replaceChildren(...sources.map(m =>
     new Option(`${m.name} (${m.model})`, m.name)
@@ -2412,7 +2623,9 @@ function openModelModal(name, targetTier) {
     if (name) {
       const m = models.find(x=>x.name===name);
       if (m) {
-        const vendor = resolveVendorKey(m.provider, m.base_url);
+        const vendor = m.auth_type === 'chatgpt_oauth'
+          ? 'chatgpt_oauth'
+          : resolveVendorKey(m.provider, m.base_url);
         document.getElementById('mm-vendor').value = vendor;
         document.getElementById('mm-model').value = m.model;
         document.getElementById('mm-baseurl').value = m.base_url || '';
@@ -2423,12 +2636,14 @@ function openModelModal(name, targetTier) {
         _lastAutoModel = '';
         document.getElementById('mm-baseurl').value = m.base_url || '';
         document.getElementById('mm-api-protocol').value = m.api_protocol;
-        onProtocolChange();
-        const options = m.native_options;
-        document.getElementById('mm-explicit-cache').checked = options.explicit_cache === true;
-        document.getElementById('mm-additional-tools').checked = options.responses_additional_tools === true;
-        document.getElementById('mm-deferred-tools').checked = options.anthropic_deferred_tools === true;
-        updateNativeOptionsSummary();
+        if (vendor !== 'chatgpt_oauth') {
+          onProtocolChange();
+          const options = m.native_options;
+          document.getElementById('mm-explicit-cache').checked = options.explicit_cache === true;
+          document.getElementById('mm-additional-tools').checked = options.responses_additional_tools === true;
+          document.getElementById('mm-deferred-tools').checked = options.anthropic_deferred_tools === true;
+          updateNativeOptionsSummary();
+        }
       }
     }
     refreshCredentialSources();
@@ -2446,7 +2661,8 @@ async function saveModelFromModal(stayOpen) {
   if (!name) { showToast('名称不能为空'); return false; }
   const apiKey = document.getElementById('mm-apikey').value;
   const preset = VENDOR_PRESETS.find(v => v.vendor === document.getElementById('mm-vendor').value) || VENDOR_PRESETS[0];
-  const copyingCredentials = !_modelEditName &&
+  const isOAuth = preset.authType === 'chatgpt_oauth';
+  const copyingCredentials = !isOAuth && !_modelEditName &&
     document.getElementById('mm-credential-mode').value === 'existing';
   const credentialSource = copyingCredentials
     ? document.getElementById('mm-credential-source').value
@@ -2466,15 +2682,18 @@ async function saveModelFromModal(stayOpen) {
   const body = {
     name,
     provider: preset.provider,
-    api_protocol: document.getElementById('mm-api-protocol').value,
+    api_protocol: isOAuth ? 'responses' : document.getElementById('mm-api-protocol').value,
+    auth_type: preset.authType || 'api_key',
     model: document.getElementById('mm-model').value.trim(),
-    api_key: (_modelEditName && !apiKey) ? '__KEEP__' : (copyingCredentials ? '' : apiKey),
-    base_url: sourceModel?.base_url || (preset.fixedBaseUrl ? preset.baseUrl : enteredBaseUrl),
-    native_options: {
-      explicit_cache: document.getElementById('mm-explicit-cache').checked,
-      responses_additional_tools: document.getElementById('mm-additional-tools').checked,
-      anthropic_deferred_tools: document.getElementById('mm-deferred-tools').checked,
-    },
+    api_key: isOAuth ? '' : ((_modelEditName && !apiKey) ? '__KEEP__' : (copyingCredentials ? '' : apiKey)),
+    base_url: isOAuth ? preset.baseUrl : (sourceModel?.base_url || (preset.fixedBaseUrl ? preset.baseUrl : enteredBaseUrl)),
+    native_options: isOAuth
+      ? {explicit_cache: false, responses_additional_tools: false, anthropic_deferred_tools: false}
+      : {
+          explicit_cache: document.getElementById('mm-explicit-cache').checked,
+          responses_additional_tools: document.getElementById('mm-additional-tools').checked,
+          anthropic_deferred_tools: document.getElementById('mm-deferred-tools').checked,
+        },
   };
   if (credentialSource) body.credential_source_model = credentialSource;
   const targetTier = stayOpen ? null : _modelTargetTier;

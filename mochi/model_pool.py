@@ -201,7 +201,7 @@ class ModelPool:
 
     def reload_tier(self, tier: str, provider: str, api_key: str,
                     model: str, base_url: str, native_options: dict | None = None,
-                    *, api_protocol: str) -> None:
+                    *, api_protocol: str, auth_type: str = "api_key") -> None:
         """Hot-swap a tier's LLM client at runtime.
 
         Called by admin portal after model registry/tier assignment changes.
@@ -210,14 +210,15 @@ class ModelPool:
         if tier not in VALID_TIERS:
             raise ValueError(f"Invalid tier: {tier}")
         client = _make_client(
-            provider, api_key, model, base_url, native_options, api_protocol=api_protocol,
+            provider, api_key, model, base_url, native_options,
+            api_protocol=api_protocol, auth_type=auth_type,
         )
         with self._lock:
             self._tiers[tier] = client
             self._tier_models[tier] = model
         log.info(
-            "Hot-reloaded tier '%s': provider=%s protocol=%s model=%s native_options=%s",
-            tier, provider, api_protocol, model, client.native_options.to_dict(),
+            "Hot-reloaded tier '%s': provider=%s protocol=%s auth=%s model=%s native_options=%s",
+            tier, provider, api_protocol, auth_type, model, client.native_options.to_dict(),
         )
 
     def clear_tier(self, tier: str) -> None:
@@ -247,6 +248,7 @@ class ModelPool:
                         cfg["model"], cfg.get("base_url", ""),
                         cfg.get("native_options"),
                         api_protocol=cfg["api_protocol"],
+                        auth_type=cfg.get("auth_type", "api_key"),
                     )
                 except Exception as e:
                     log.error("Failed to load tier '%s' from DB: %s", tier, e)

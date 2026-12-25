@@ -318,7 +318,9 @@ def _run_extract(job_id: str, session_id: str, model_name: str,
             api_key=entry["api_key"],
             model=entry["model"],
             base_url=entry.get("base_url", ""),
+            native_options=entry.get("native_options"),
             api_protocol=entry["api_protocol"],
+            auth_type=entry.get("auth_type", "api_key"),
         )
 
         messages = [

@@ -522,6 +522,7 @@ if HAS_FASTAPI:
         if not name:
             raise HTTPException(400, "name is required")
         provider = body.get("provider", "openai")
+        auth_type = (body.get("auth_type") or "api_key").strip().lower()
         base_url = body.get("base_url", "")
         api_key = body.get("api_key", "")
         credential_source = body.get("credential_source_model", "").strip()
@@ -531,6 +532,8 @@ if HAS_FASTAPI:
             list_tier_assignments,
             upsert_model,
         )
+        if auth_type == "chatgpt_oauth" and credential_source:
+            raise HTTPException(400, "ChatGPT 订阅模型不支持复制其他模型的 API Key")
         if credential_source:
             if credential_source == name:
                 raise HTTPException(400, "credential source must be another model")
@@ -540,6 +543,8 @@ if HAS_FASTAPI:
                 raise HTTPException(500, str(exc)) from exc
             if not source:
                 raise HTTPException(400, "credential source model not found")
+            if source.get("auth_type", "api_key") != "api_key":
+                raise HTTPException(400, "credential source must be an API key model")
             source_url = (source.get("base_url") or "").strip().rstrip("/")
             requested_url = (base_url or "").strip().rstrip("/")
             if source["provider"] != provider or source_url != requested_url:
@@ -560,6 +565,7 @@ if HAS_FASTAPI:
                 base_url=base_url,
                 native_options=body.get("native_options"),
                 api_protocol=body.get("api_protocol", ""),
+                auth_type=auth_type,
             )
         except ValueError as e:
             raise HTTPException(400, str(e))
@@ -583,6 +589,7 @@ if HAS_FASTAPI:
                             entry["base_url"],
                             entry["native_options"],
                             api_protocol=entry["api_protocol"],
+                            auth_type=entry.get("auth_type", "api_key"),
                         )
                     except Exception as exc:
                         log.warning("Tier hot-reload failed for '%s': %s", tier, exc)
@@ -623,6 +630,7 @@ if HAS_FASTAPI:
                 entry["model"], entry["base_url"],
                 entry["native_options"],
                 api_protocol=entry["api_protocol"],
+                auth_type=entry.get("auth_type", "api_key"),
             )
             start = time.monotonic()
             resp = await asyncio.to_thread(
@@ -639,9 +647,129 @@ if HAS_FASTAPI:
                 "api_protocol": entry["api_protocol"],
             }
         except Exception as e:
+            status = getattr(e, "status_code", None)
+            if entry.get("auth_type") == "chatgpt_oauth" and status == 429:
+                return {
+                    "ok": False,
+                    "error": "ChatGPT 订阅额度已达当前窗口或每周上限（429），请在 ChatGPT 设置检查额度或暂时切换模型。",
+                }
             err_str = str(e)
             log.warning("Model test failed for '%s': %s", name, err_str[:300])
             return {"ok": False, "error": err_str[:500]}
+
+    # ── ChatGPT Subscription OAuth (Sign in with ChatGPT) ─────────────────
+
+    @app.get("/api/auth/chatgpt/status", dependencies=[Depends(_verify_token)])
+    async def api_chatgpt_oauth_status():
+        from mochi.admin.admin_crypto import CryptoError
+        from mochi.chatgpt_oauth import get_status
+        try:
+            return get_status()
+        except CryptoError as exc:
+            raise HTTPException(500, str(exc)) from exc
+
+    @app.post("/api/auth/chatgpt/start", dependencies=[Depends(_verify_token)])
+    async def api_chatgpt_oauth_start(request: Request):
+        from mochi.chatgpt_oauth import (
+            CALLBACK_PATH,
+            ChatGPTOAuthError,
+            start_authorization,
+        )
+        from mochi.config import ADMIN_PORT
+        body = {}
+        try:
+            raw = await request.json()
+            if isinstance(raw, dict):
+                body = raw
+        except Exception:
+            pass
+
+        redirect_uri = str(body.get("redirect_uri") or "").strip()
+        if not redirect_uri:
+            port = request.url.port or ADMIN_PORT or 8080
+            redirect_uri = f"http://127.0.0.1:{port}{CALLBACK_PATH}"
+        try:
+            return start_authorization(redirect_uri)
+        except ChatGPTOAuthError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/auth/chatgpt/callback")
+    async def api_chatgpt_oauth_callback(request: Request):
+        """Loopback OAuth redirect handler (authenticated via single-use state)."""
+        import html as _html
+        import json as _json
+        from mochi.admin.admin_crypto import CryptoError
+        from mochi.chatgpt_oauth import ChatGPTOAuthError, complete_authorization
+
+        qs = request.query_params
+        try:
+            status = await asyncio.to_thread(
+                complete_authorization,
+                code=qs.get("code", ""),
+                state=qs.get("state", ""),
+                issued_client_id=qs.get("client_id", ""),
+                error=qs.get("error", ""),
+                error_description=qs.get("error_description", ""),
+            )
+            payload = {"type": "mochi-chatgpt-oauth", "ok": True, "status": status}
+            title = "ChatGPT 订阅已连接"
+            email = status.get("account_email") or ""
+            msg = f"已连接账号 {email}，可以关闭此页面返回 MochiBot 管理面板。".strip()
+            color = "#15803d"
+        except (ChatGPTOAuthError, CryptoError) as exc:
+            payload = {"type": "mochi-chatgpt-oauth", "ok": False, "error": str(exc)}
+            title = "ChatGPT 授权未完成"
+            msg = str(exc)
+            color = "#b91c1c"
+
+        payload_json = _json.dumps(payload, ensure_ascii=False).replace("<", "\\u003c")
+        page = f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>{_html.escape(title)}</title>
+<style>body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;padding:48px 24px;text-align:center;color:#222}}
+h2{{color:{color};margin-bottom:12px}}p{{color:#555;max-width:460px;margin:0 auto;line-height:1.6}}</style>
+</head><body><h2>{_html.escape(title)}</h2><p>{_html.escape(msg)}</p>
+<script>try{{if(window.opener){{window.opener.postMessage({payload_json},'*');}}}}catch(_){{}}</script>
+</body></html>"""
+        return HTMLResponse(page)
+
+    @app.post("/api/auth/chatgpt/complete", dependencies=[Depends(_verify_token)])
+    async def api_chatgpt_oauth_complete(request: Request):
+        """Manual completion fallback when running on a remote host without loopback tunnel."""
+        from mochi.admin.admin_crypto import CryptoError
+        from mochi.chatgpt_oauth import ChatGPTOAuthError, complete_authorization
+
+        body = await request.json()
+        callback_url = str(body.get("callback_url") or "").strip() if isinstance(body, dict) else ""
+        if not callback_url:
+            raise HTTPException(400, "请粘贴浏览器跳转后的完整回调链接。")
+        try:
+            status = await asyncio.to_thread(
+                complete_authorization, callback_url=callback_url,
+            )
+            return {"ok": True, "status": status}
+        except ChatGPTOAuthError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except CryptoError as exc:
+            raise HTTPException(500, str(exc)) from exc
+
+    @app.get("/api/auth/chatgpt/models", dependencies=[Depends(_verify_token)])
+    async def api_chatgpt_oauth_models():
+        from mochi.admin.admin_crypto import CryptoError
+        from mochi.chatgpt_oauth import ChatGPTOAuthError, list_available_models
+        try:
+            models = await asyncio.to_thread(list_available_models)
+            return {"models": models}
+        except ChatGPTOAuthError as exc:
+            code = 401 if exc.code in {"not_connected", "reauth_required", "missing_plan_scope"} else 502
+            raise HTTPException(code, str(exc)) from exc
+        except CryptoError as exc:
+            raise HTTPException(500, str(exc)) from exc
+
+    @app.delete("/api/auth/chatgpt", dependencies=[Depends(_verify_token)])
+    async def api_chatgpt_oauth_disconnect():
+        from mochi.chatgpt_oauth import disconnect
+        disconnect()
+        return {"ok": True}
 
     # ── Optional image model configuration ────────────────────────────────
 
@@ -705,6 +833,7 @@ if HAS_FASTAPI:
                     entry["model"], entry["base_url"],
                     entry["native_options"],
                     api_protocol=entry["api_protocol"],
+                    auth_type=entry.get("auth_type", "api_key"),
                 )
         except Exception as e:
             log.warning("Tier hot-reload failed for '%s': %s", tier, e)

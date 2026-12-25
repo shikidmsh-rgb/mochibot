@@ -19,7 +19,7 @@ from mochi.db import _connect
 from mochi.admin.admin_crypto import (
     CryptoError, encrypt_api_key, decrypt_api_key, is_encrypted,
 )
-from mochi.llm import MODEL_PROTOCOL_PROVIDERS
+from mochi.llm import MODEL_PROTOCOL_PROVIDERS, VALID_AUTH_TYPES
 from mochi.native_payload import NativeOptions
 
 log = logging.getLogger(__name__)
@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 _VALID_TIERS = frozenset({"lite", "main"})
 _TIER_ORDER = ("main", "lite")
 _VALID_PROVIDERS = frozenset({"openai", "anthropic", "gemini"})
+_CHATGPT_OAUTH_BASE_URL = "https://api.openai.com/v1"
 
 __KEEP__ = "__KEEP__"
 
@@ -37,11 +38,21 @@ def _normalize_base_url(base_url: str) -> str:
 
 def _is_supported_model(
     provider: str, base_url: str, api_protocol: str | None = None,
+    auth_type: str = "api_key",
 ) -> bool:
     provider = (provider or "").strip().lower()
+    auth_type = (auth_type or "api_key").strip().lower()
+    if auth_type not in VALID_AUTH_TYPES:
+        return False
     if api_protocol is not None and MODEL_PROTOCOL_PROVIDERS.get(api_protocol) != provider:
         return False
     normalized = _normalize_base_url(base_url)
+    if auth_type == "chatgpt_oauth":
+        return (
+            provider == "openai"
+            and api_protocol in (None, "responses")
+            and normalized in ("", _CHATGPT_OAUTH_BASE_URL)
+        )
     if provider not in _VALID_PROVIDERS or not normalized:
         return provider in _VALID_PROVIDERS
     if re.search(r"[\x00-\x1f\x7f]", normalized):
@@ -73,26 +84,35 @@ def _is_supported_model(
 
 def list_models(*, mask_keys: bool = True) -> list[dict]:
     """List all model registry entries."""
+    from mochi.chatgpt_oauth import is_connected_and_ready
+    oauth_ready = is_connected_and_ready()
     conn = _connect()
     rows = conn.execute(
-        "SELECT name, provider, api_protocol, model, api_key, base_url, native_options, created_at, updated_at "
+        "SELECT name, provider, api_protocol, auth_type, model, api_key, base_url, native_options, created_at, updated_at "
         "FROM model_registry ORDER BY name"
     ).fetchall()
     conn.close()
     result = []
     for r in rows:
         d = dict(r)
+        auth_type = (d.get("auth_type") or "api_key").strip().lower()
+        d["auth_type"] = auth_type
         d["native_options"] = NativeOptions.from_dict(
-            json.loads(d["native_options"]), api_protocol=d["api_protocol"],
+            json.loads(d["native_options"]),
+            api_protocol=d["api_protocol"],
+            auth_type=auth_type,
         ).to_dict()
-        if mask_keys and d.get("api_key"):
+        if auth_type == "chatgpt_oauth":
+            d["api_key"] = ""
+            d["api_key_set"] = oauth_ready
+        elif mask_keys and d.get("api_key"):
             d["api_key"] = "***"
             d["api_key_set"] = True
         elif mask_keys:
             d["api_key_set"] = False
             d["api_key"] = ""
         d["supported"] = _is_supported_model(
-            d["provider"], d["base_url"], d["api_protocol"],
+            d["provider"], d["base_url"], d["api_protocol"], auth_type,
         )
         result.append(d)
     return result
@@ -102,7 +122,7 @@ def get_model(name: str, *, mask_key: bool = False) -> dict | None:
     """Get a single model registry entry."""
     conn = _connect()
     row = conn.execute(
-        "SELECT name, provider, api_protocol, model, api_key, base_url, native_options, created_at, updated_at "
+        "SELECT name, provider, api_protocol, auth_type, model, api_key, base_url, native_options, created_at, updated_at "
         "FROM model_registry WHERE name = ?",
         (name,),
     ).fetchone()
@@ -110,10 +130,18 @@ def get_model(name: str, *, mask_key: bool = False) -> dict | None:
     if not row:
         return None
     d = dict(row)
+    auth_type = (d.get("auth_type") or "api_key").strip().lower()
+    d["auth_type"] = auth_type
     d["native_options"] = NativeOptions.from_dict(
-        json.loads(d["native_options"]), api_protocol=d["api_protocol"],
+        json.loads(d["native_options"]),
+        api_protocol=d["api_protocol"],
+        auth_type=auth_type,
     ).to_dict()
-    if mask_key:
+    if auth_type == "chatgpt_oauth":
+        from mochi.chatgpt_oauth import is_connected_and_ready
+        d["api_key"] = ""
+        d["api_key_set"] = is_connected_and_ready()
+    elif mask_key:
         d["api_key_set"] = bool(d.get("api_key"))
         d["api_key"] = "***" if d.get("api_key") else ""
     else:
@@ -123,15 +151,29 @@ def get_model(name: str, *, mask_key: bool = False) -> dict | None:
 
 def upsert_model(name: str, provider: str, model: str,
                  api_key: str, base_url: str = "",
-                 native_options: dict | None = None, *, api_protocol: str) -> None:
+                 native_options: dict | None = None, *,
+                 api_protocol: str, auth_type: str = "api_key") -> None:
     """Create or update a model registry entry.
 
     Pass api_key='__KEEP__' to preserve the existing key on update.
     Omitted native options retain the saved choices.
     """
+    auth_type = (auth_type or "api_key").strip().lower()
+    if auth_type not in VALID_AUTH_TYPES:
+        raise ValueError(f"Invalid auth_type: {auth_type!r}")
     if provider not in _VALID_PROVIDERS:
         raise ValueError(f"Invalid provider: {provider!r}")
-    if not _is_supported_model(provider, base_url):
+    if auth_type == "chatgpt_oauth":
+        if provider != "openai" or api_protocol != "responses":
+            raise ValueError("ChatGPT 订阅模型必须使用 OpenAI + Responses 协议。")
+        normalized_url = _normalize_base_url(base_url)
+        if normalized_url and normalized_url != _CHATGPT_OAUTH_BASE_URL:
+            raise ValueError(
+                "安全限制：ChatGPT 订阅模型不允许自定义 Base URL，只能使用官方 https://api.openai.com/v1。"
+            )
+        base_url = _CHATGPT_OAUTH_BASE_URL
+        api_key = ""
+    elif not _is_supported_model(provider, base_url, auth_type=auth_type):
         raise ValueError(
             "Invalid endpoint. Base URL must be an HTTPS API root without "
             "credentials, query, fragment, /chat/completions, /responses, or /messages."
@@ -143,16 +185,23 @@ def upsert_model(name: str, provider: str, model: str,
     conn = _connect()
     try:
         existing = conn.execute(
-            "SELECT api_key, native_options FROM model_registry WHERE name = ?", (name,)
+            "SELECT api_key, native_options, auth_type FROM model_registry WHERE name = ?", (name,)
         ).fetchone()
+        existing_same_auth = (
+            existing is not None
+            and (existing["auth_type"] or "api_key") == auth_type
+        )
         options = NativeOptions.from_dict(
             json.loads(existing["native_options"])
-            if native_options is None and existing else native_options,
+            if native_options is None and existing_same_auth else native_options,
             api_protocol=api_protocol,
+            auth_type=auth_type,
         )
-        validate_native_options(provider, api_protocol, options)
-        if api_key == __KEEP__:
-            api_key = existing["api_key"] if existing else ""
+        validate_native_options(provider, api_protocol, options, auth_type=auth_type)
+        if auth_type == "chatgpt_oauth":
+            api_key = ""
+        elif api_key == __KEEP__:
+            api_key = existing["api_key"] if existing_same_auth else ""
         elif api_key:
             try:
                 encrypted = encrypt_api_key(api_key)
@@ -167,20 +216,20 @@ def upsert_model(name: str, provider: str, model: str,
             api_key = ""
         conn.execute(
             "INSERT INTO model_registry "
-            "(name, provider, api_protocol, model, api_key, base_url, native_options, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "(name, provider, api_protocol, auth_type, model, api_key, base_url, native_options, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(name) DO UPDATE SET "
             "provider=excluded.provider, model=excluded.model, api_key=excluded.api_key, "
-            "api_protocol=excluded.api_protocol, "
+            "api_protocol=excluded.api_protocol, auth_type=excluded.auth_type, "
             "base_url=excluded.base_url, native_options=excluded.native_options, updated_at=excluded.updated_at",
-            (name, provider, api_protocol, model, api_key, base_url, json.dumps(options.to_dict()), now, now),
+            (name, provider, api_protocol, auth_type, model, api_key, base_url, json.dumps(options.to_dict()), now, now),
         )
         conn.commit()
     finally:
         conn.close()
     log.info(
-        "Upserted model: %s (provider=%s, protocol=%s, model=%s)",
-        name, provider, api_protocol, model,
+        "Upserted model: %s (provider=%s, protocol=%s, auth=%s, model=%s)",
+        name, provider, api_protocol, auth_type, model,
     )
 
 
@@ -253,12 +302,15 @@ def set_tier_assignment(tier: str, model_name: str) -> None:
     # Verify model exists
     conn = _connect()
     entry = conn.execute(
-        "SELECT provider, base_url, api_protocol FROM model_registry WHERE name = ?", (model_name,)
+        "SELECT provider, base_url, api_protocol, auth_type FROM model_registry WHERE name = ?", (model_name,)
     ).fetchone()
     if not entry:
         conn.close()
         raise ValueError(f"Model '{model_name}' not found in registry")
-    if not _is_supported_model(entry["provider"], entry["base_url"], entry["api_protocol"]):
+    if not _is_supported_model(
+        entry["provider"], entry["base_url"], entry["api_protocol"],
+        entry["auth_type"] or "api_key",
+    ):
         conn.close()
         raise ValueError(
             f"Model '{model_name}' uses unsupported provider "
@@ -297,17 +349,25 @@ def get_tier_effective_config() -> dict[str, dict]:
         if tier in assignments:
             model_entry = get_model(assignments[tier], mask_key=False)
             if model_entry:
+                auth_type = model_entry.get("auth_type", "api_key")
+                credentials_ready = (
+                    bool(model_entry.get("api_key_set"))
+                    if auth_type == "chatgpt_oauth"
+                    else bool(model_entry.get("api_key"))
+                )
                 result[tier] = {
                     "provider": model_entry["provider"],
                     "api_protocol": model_entry["api_protocol"],
+                    "auth_type": auth_type,
                     "model": model_entry["model"],
                     "base_url": model_entry["base_url"],
                     "native_options": model_entry["native_options"],
                     "api_key": model_entry["api_key"],
-                    "api_key_set": bool(model_entry["api_key"]),
+                    "api_key_set": credentials_ready,
                     "assigned_name": assignments[tier],
                     "supported": _is_supported_model(
-                        model_entry["provider"], model_entry["base_url"], model_entry["api_protocol"],
+                        model_entry["provider"], model_entry["base_url"],
+                        model_entry["api_protocol"], auth_type,
                     ),
                     "fallback_from": "",
                 }
@@ -315,7 +375,7 @@ def get_tier_effective_config() -> dict[str, dict]:
 
         # No DB assignment — tier is unconfigured
         result[tier] = {
-            "provider": "", "api_protocol": "", "model": "", "base_url": "",
+            "provider": "", "api_protocol": "", "auth_type": "api_key", "model": "", "base_url": "",
             "api_key": "", "api_key_set": False, "assigned_name": "",
             "supported": False, "fallback_from": "",
         }

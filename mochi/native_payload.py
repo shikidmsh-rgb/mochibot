@@ -16,7 +16,9 @@ class NativeOptions:
     anthropic_deferred_tools: bool
 
     @classmethod
-    def from_dict(cls, value: dict | None, *, api_protocol: str) -> "NativeOptions":
+    def from_dict(
+        cls, value: dict | None, *, api_protocol: str, auth_type: str = "api_key",
+    ) -> "NativeOptions":
         if not isinstance(api_protocol, str):
             raise ValueError("API protocol must be a string")
         if value is None:
@@ -26,11 +28,18 @@ class NativeOptions:
         known = cls.__dataclass_fields__
         if any(key not in known or not isinstance(item, bool) for key, item in value.items()):
             raise ValueError("Native options require known boolean fields")
-        defaults = {
-            "explicit_cache": api_protocol in {"responses", "messages"},
-            "responses_additional_tools": api_protocol == "responses",
-            "anthropic_deferred_tools": api_protocol == "messages",
-        }
+        if auth_type == "chatgpt_oauth":
+            defaults = {
+                "explicit_cache": False,
+                "responses_additional_tools": False,
+                "anthropic_deferred_tools": False,
+            }
+        else:
+            defaults = {
+                "explicit_cache": api_protocol in {"responses", "messages"},
+                "responses_additional_tools": api_protocol == "responses",
+                "anthropic_deferred_tools": api_protocol == "messages",
+            }
         return cls(**{**defaults, **value})
 
     def to_dict(self) -> dict[str, bool]:

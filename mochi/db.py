@@ -310,6 +310,7 @@ def init_db() -> None:
             name       TEXT PRIMARY KEY,
             provider   TEXT NOT NULL,
             api_protocol TEXT NOT NULL DEFAULT 'chat_completions',
+            auth_type  TEXT NOT NULL DEFAULT 'api_key',
             model      TEXT NOT NULL,
             api_key    TEXT NOT NULL DEFAULT '',
             base_url   TEXT NOT NULL DEFAULT '',
@@ -417,6 +418,7 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _add_col("runtime_traces", "facts_json", "TEXT DEFAULT NULL")
     _add_col("tool_executions", "result_json", "TEXT DEFAULT NULL")
     _add_col("model_registry", "native_options", "TEXT NOT NULL DEFAULT '{}'")
+    _add_col("model_registry", "auth_type", "TEXT NOT NULL DEFAULT 'api_key'")
     if not _has_col("model_registry", "api_protocol"):
         # Record existing effective routes once; model names never select protocols at runtime.
         _add_col("model_registry", "api_protocol", "TEXT NOT NULL DEFAULT 'chat_completions'")

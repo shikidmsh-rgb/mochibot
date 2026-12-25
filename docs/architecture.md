@@ -347,7 +347,13 @@ entries. **Lite** is explicitly assigned to personality-free classification,
 extraction, and validation. If Lite is not assigned, semantic pre-routing is
 skipped rather than borrowing Main and pretending a cheap tier exists.
 
-Built-in chat presets are OpenAI/GPT, DeepSeek, Anthropic/Claude, and Gemini.
+Built-in chat presets are OpenAI/GPT (API key or Sign in with ChatGPT
+subscription OAuth), DeepSeek, Anthropic/Claude, and Gemini.
+ChatGPT subscription OAuth (`auth_type=chatgpt_oauth`) uses OpenAI's dynamic
+PKCE client flow, stores encrypted rotating tokens in `skill_config`, locks
+requests to `https://api.openai.com/v1` via streaming Responses without
+`temperature` or custom cache/tool extensions, and discovers available models
+from `/v1/models`.
 DeepSeek uses its OpenAI-compatible endpoint through the OpenAI adapter;
 Anthropic uses its Messages adapter; Gemini uses its native v1beta
 `generateContent` adapter (including `thoughtSignature` passthrough). A

@@ -8,7 +8,7 @@ MochiBot 由 AI API 驱动，目前支持以下 Provider：
 
 | Provider | 接入方式 |
 | --- | --- |
-| OpenAI / GPT | OpenAI API |
+| OpenAI / GPT | OpenAI API 或 ChatGPT Plus / Pro 订阅（Sign in with ChatGPT） |
 | Anthropic / Claude | Anthropic API |
 | DeepSeek | 官方 OpenAI-compatible 接口 |
 | Google Gemini | 官方 Gemini 原生接口（generateContent） |
@@ -58,7 +58,7 @@ cd mochibot
 
 ### 模型
 
-1. 进入「模型 → 添加模型」，选择服务商，确认「接口类型」，填写模型名称、API Key 和 API 地址。
+1. 进入「模型 → 添加模型」，选择服务商，确认「接口类型」，填写模型名称、API Key 和 API 地址；如果使用 **ChatGPT Plus / Pro 订阅**，可直接在「ChatGPT 订阅账号」卡片点击登录，登录后从下拉列表选择订阅可用模型。
 2. 保存并点击「测试」。
 3. 在「Agent 模型」中分别为 **Main** 和 **Lite** 分配模型。两者都必须配置，可以使用同一个模型。
 

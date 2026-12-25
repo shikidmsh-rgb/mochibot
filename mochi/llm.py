@@ -50,6 +50,8 @@ MODEL_PROTOCOL_PROVIDERS = {
     "gemini": "gemini",
 }
 
+VALID_AUTH_TYPES = frozenset({"api_key", "chatgpt_oauth"})
+
 
 def _decode_data_image(block: dict) -> tuple[str, bytes]:
     """Decode one canonical OpenAI image_url block for native providers."""
@@ -817,25 +819,46 @@ class OpenAIProvider(_OpenAICompatChat, LLMProvider):
     """OpenAI-compatible API provider for OpenAI and DeepSeek."""
 
     def __init__(
-        self, api_key: str, model: str, base_url: str = "", *, api_protocol: str,
+        self, api_key: str, model: str, base_url: str = "", *,
+        api_protocol: str, auth_type: str = "api_key",
     ):
         from openai import OpenAI
-        register_secret(api_key)
+        if auth_type not in VALID_AUTH_TYPES:
+            raise ValueError(f"Unsupported auth_type: {auth_type!r}")
+        self._auth_type = auth_type
         self._model = model
         self._api_protocol = api_protocol
-        self._base_url = base_url
-        self.native_options = NativeOptions.from_dict(None, api_protocol=api_protocol)
+        self.native_options = NativeOptions.from_dict(
+            None, api_protocol=api_protocol, auth_type=auth_type,
+        )
         self._use_max_completion_tokens = None
         self._requires_reasoning_placeholders = False
-        self._init_caps_from_cache(model, base_url)
-        kwargs: dict = {
-            "api_key": api_key,
-            "max_retries": 0,
-            "timeout": _HTTP_TIMEOUT,
-        }
-        if base_url:
-            kwargs["base_url"] = base_url
-        self._client = OpenAI(**kwargs)
+        if auth_type == "chatgpt_oauth":
+            from mochi.chatgpt_oauth import ChatGPTOAuthAuth, OPENAI_API_BASE_URL
+            self._base_url = OPENAI_API_BASE_URL
+            self._init_caps_from_cache(model, self._base_url)
+            self._client = OpenAI(
+                api_key="oauth-managed",
+                base_url=self._base_url,
+                max_retries=0,
+                timeout=_HTTP_TIMEOUT,
+                http_client=httpx.Client(
+                    auth=ChatGPTOAuthAuth(),
+                    timeout=_HTTP_TIMEOUT,
+                ),
+            )
+        else:
+            register_secret(api_key)
+            self._base_url = base_url
+            self._init_caps_from_cache(model, base_url)
+            kwargs: dict = {
+                "api_key": api_key,
+                "max_retries": 0,
+                "timeout": _HTTP_TIMEOUT,
+            }
+            if base_url:
+                kwargs["base_url"] = base_url
+            self._client = OpenAI(**kwargs)
 
     def provider_name(self) -> str:
         return "openai"
@@ -891,18 +914,48 @@ class OpenAIProvider(_OpenAICompatChat, LLMProvider):
                 kwargs["tools"] = _responses_tools(tools)
                 if not allow_tools:
                     kwargs["tool_choice"] = "none"
-            if temperature is not None:
+            if temperature is not None and self._auth_type != "chatgpt_oauth":
                 kwargs["temperature"] = temperature
             if json_mode:
                 kwargs["text"] = {"format": {"type": "json_object"}}
-            resp = sdk_call(
-                client.responses.create,
-                protocol="responses.create", provider="openai",
-                endpoint=str(getattr(client, "base_url", self._base_url)),
-                client_timeout=getattr(client, "timeout", None),
-                receipt=receipt,
-                **kwargs,
-            )
+            if self._auth_type == "chatgpt_oauth":
+                kwargs["stream"] = True
+
+                def _create_streamed(**call_kwargs):
+                    final_response = None
+                    with client.responses.create(**call_kwargs) as stream:
+                        for event in stream:
+                            etype = getattr(event, "type", "")
+                            if etype in (
+                                "response.completed",
+                                "response.incomplete",
+                                "response.failed",
+                            ):
+                                final_response = event.response
+                            elif etype == "error":
+                                err = getattr(event, "error", event)
+                                raise RuntimeError(f"Responses stream error: {err}")
+                    if final_response is None:
+                        raise RuntimeError("Responses stream ended without a terminal response")
+                    return final_response
+
+                resp = sdk_call(
+                    _create_streamed,
+                    protocol="responses.create", provider="openai",
+                    endpoint=str(getattr(client, "base_url", self._base_url)),
+                    client_timeout=getattr(client, "timeout", None),
+                    receipt=receipt,
+                    **kwargs,
+                )
+            else:
+                resp = sdk_call(
+                    client.responses.create,
+                    protocol="responses.create", provider="openai",
+                    endpoint=str(getattr(client, "base_url", self._base_url)),
+                    client_timeout=getattr(client, "timeout", None),
+                    receipt=receipt,
+                    **kwargs,
+                )
             result = _responses_result(resp, self._model, self.reasoning_source)
             result.usage_span_id = receipt.get("span_id")
             if json_mode and result.content:
@@ -1631,9 +1684,23 @@ class GeminiProvider(LLMProvider):
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-def validate_native_options(provider: str, api_protocol: str, options: NativeOptions) -> None:
+def validate_native_options(
+    provider: str, api_protocol: str, options: NativeOptions, *, auth_type: str = "api_key",
+) -> None:
+    if auth_type not in VALID_AUTH_TYPES:
+        raise ValueError(f"Unsupported auth_type: {auth_type!r}")
     if not isinstance(api_protocol, str) or MODEL_PROTOCOL_PROVIDERS.get(api_protocol) != provider:
         raise ValueError("Select an API protocol matching the provider adapter")
+    if auth_type == "chatgpt_oauth":
+        if provider != "openai" or api_protocol != "responses":
+            raise ValueError("ChatGPT 订阅认证仅支持 OpenAI Responses 接口")
+        if (
+            options.explicit_cache
+            or options.responses_additional_tools
+            or options.anthropic_deferred_tools
+        ):
+            raise ValueError("ChatGPT 订阅模式不支持显式缓存边界或追加工具扩展选项")
+        return
     responses = api_protocol == "responses"
     if options.explicit_cache and api_protocol not in {"responses", "messages"}:
         raise ValueError("Explicit caching requires a Responses or native Anthropic model")
@@ -1646,6 +1713,7 @@ def validate_native_options(provider: str, api_protocol: str, options: NativeOpt
 def _make_client(
     provider: str, api_key: str, model: str, base_url: str,
     native_options: dict | None = None, *, api_protocol: str,
+    auth_type: str = "api_key",
 ) -> LLMProvider:
     """Instantiate a fresh LLM provider."""
     model = model.strip()
@@ -1653,11 +1721,14 @@ def _make_client(
         raise ValueError(
             "Model name is required. Configure it in the admin portal."
         )
-    options = NativeOptions.from_dict(native_options, api_protocol=api_protocol)
-    validate_native_options(provider, api_protocol, options)
+    options = NativeOptions.from_dict(
+        native_options, api_protocol=api_protocol, auth_type=auth_type,
+    )
+    validate_native_options(provider, api_protocol, options, auth_type=auth_type)
     if provider == "openai":
         client = OpenAIProvider(
-            api_key=api_key, model=model, base_url=base_url, api_protocol=api_protocol,
+            api_key=api_key, model=model, base_url=base_url,
+            api_protocol=api_protocol, auth_type=auth_type,
         )
     elif provider == "anthropic":
         client = AnthropicProvider(api_key=api_key, model=model, base_url=base_url)

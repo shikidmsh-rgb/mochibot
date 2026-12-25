@@ -67,7 +67,7 @@ MochiBot 是一款开源、自托管的一对一 AI 陪伴应用。只要电脑�
 
 | 接入 | 支持范围 |
 | --- | --- |
-| 模型 | OpenAI、Claude、DeepSeek、Gemini 及 OpenAI 兼容服务。Main 和 Lite 可以选用相同或不同的模型 |
+| 模型 | OpenAI（API Key 或 ChatGPT Plus/Pro 订阅登录）、Claude、DeepSeek、Gemini 及 OpenAI 兼容服务。Main 和 Lite 可以选用相同或不同的模型 |
 | [原生协议](mochi/llm.py) | Chat Completions、Responses、Anthropic Messages、Gemini generateContent。按协议处理工具调用、推理上下文与缓存选项 |
 | 聊天 | 微信或 Telegram，单实例绑定一位主人、启用一个平台。支持看图、生图、微信文件读取和 Telegram 表情包 |
 | 聊天搬家 | 从 ChatGPT 导出记录生成 Core 和长期记忆草稿，由你确认后导入 |
