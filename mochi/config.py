@@ -143,6 +143,13 @@ CONV_SUMMARY_BATCH_TURNS: int = _env_int("CONV_SUMMARY_BATCH_TURNS", 20)
 CONV_SUMMARY_MAX_TOKENS: int = max(
     100, _env_int("CONV_SUMMARY_MAX_TOKENS", 300),
 )
+CONV_WINDOW_SOFT_HIGH_TOKENS: int = _env_int("CONV_WINDOW_SOFT_HIGH_TOKENS", 10_000)
+CONV_WINDOW_HARD_HIGH_TOKENS: int = _env_int("CONV_WINDOW_HARD_HIGH_TOKENS", 16_000)
+CONV_WINDOW_LOW_TOKENS: int = _env_int("CONV_WINDOW_LOW_TOKENS", 5_500)
+CONV_WINDOW_IDLE_MINUTES: int = _env_int("CONV_WINDOW_IDLE_MINUTES", 25)
+CONV_WINDOW_MIN_KEEP_TURNS: int = _env_int("CONV_WINDOW_MIN_KEEP_TURNS", 4)
+CONV_SUMMARY_EPISODES_MAX: int = _env_int("CONV_SUMMARY_EPISODES_MAX", 4)
+CONV_SUMMARY_EPISODE_MAX_HOURS: int = _env_int("CONV_SUMMARY_EPISODE_MAX_HOURS", 48)
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Memory
@@ -427,6 +434,18 @@ def validate_config() -> str:
         raise ValueError(
             "CONV_SUMMARY_BATCH_TURNS must exceed MAX_HISTORY_TURNS, "
             "and MAX_HISTORY_TURNS must be positive"
+        )
+    if not 0 < CONV_WINDOW_LOW_TOKENS < CONV_WINDOW_SOFT_HIGH_TOKENS <= CONV_WINDOW_HARD_HIGH_TOKENS:
+        raise ValueError(
+            "Conversation token watermarks require 0 < LOW < SOFT_HIGH <= HARD_HIGH"
+        )
+    if CONV_WINDOW_IDLE_MINUTES < 0 or CONV_WINDOW_MIN_KEEP_TURNS < 1:
+        raise ValueError(
+            "CONV_WINDOW_IDLE_MINUTES must be non-negative and CONV_WINDOW_MIN_KEEP_TURNS positive"
+        )
+    if CONV_SUMMARY_EPISODES_MAX < 1 or CONV_SUMMARY_EPISODE_MAX_HOURS < 1:
+        raise ValueError(
+            "CONV_SUMMARY_EPISODES_MAX and CONV_SUMMARY_EPISODE_MAX_HOURS must be positive"
         )
 
     # Normal runtime requires explicit Main and Lite assignments.

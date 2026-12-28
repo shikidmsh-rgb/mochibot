@@ -834,6 +834,9 @@ async def heartbeat_loop() -> None:
             now = datetime.now(TZ)
             await _run_maintenance_if_due(user_id, now)
             await _run_dream_if_due(user_id, now)
+            from mochi.conversation_summary import maybe_schedule_idle_summary
+            if not has_active_chat():
+                maybe_schedule_idle_summary(user_id)
             now = datetime.now(TZ)
             enabled = bool(_effective("FREE_TIME_ENABLED"))
             expire_abandoned_runs(now=now)

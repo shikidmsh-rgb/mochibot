@@ -361,6 +361,7 @@ def init_db() -> None:
             user_id            INTEGER PRIMARY KEY,
             reset_at           TEXT DEFAULT NULL,
             summary            TEXT NOT NULL DEFAULT '',
+            episodes_json      TEXT NOT NULL DEFAULT '',
             through_message_id INTEGER NOT NULL DEFAULT 0,
             last_success_at     TEXT DEFAULT NULL,
             last_error          TEXT DEFAULT NULL,
@@ -419,6 +420,7 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     _add_col("tool_executions", "result_json", "TEXT DEFAULT NULL")
     _add_col("model_registry", "native_options", "TEXT NOT NULL DEFAULT '{}'")
     _add_col("model_registry", "auth_type", "TEXT NOT NULL DEFAULT 'api_key'")
+    _add_col("conversation_summary_state", "episodes_json", "TEXT NOT NULL DEFAULT ''")
     if not _has_col("model_registry", "api_protocol"):
         # Record existing effective routes once; model names never select protocols at runtime.
         _add_col("model_registry", "api_protocol", "TEXT NOT NULL DEFAULT 'chat_completions'")
@@ -1286,11 +1288,11 @@ def set_context_reset(user_id: int) -> str:
         )
         conn.execute(
             "INSERT INTO conversation_summary_state "
-            "(user_id, reset_at, summary, through_message_id, updated_at) "
-            "VALUES (?, ?, '', 0, ?) "
+            "(user_id, reset_at, summary, episodes_json, through_message_id, updated_at) "
+            "VALUES (?, ?, '', '', 0, ?) "
             "ON CONFLICT(user_id) DO UPDATE SET "
-            "reset_at = excluded.reset_at, summary = '', through_message_id = 0, "
-            "last_success_at = NULL, last_error = NULL, "
+            "reset_at = excluded.reset_at, summary = '', episodes_json = '', "
+            "through_message_id = 0, last_success_at = NULL, last_error = NULL, "
             "updated_at = excluded.updated_at",
             (user_id, now, now),
         )
@@ -1535,15 +1537,15 @@ def _ensure_conversation_summary_state(
     if row is None:
         conn.execute(
             "INSERT OR IGNORE INTO conversation_summary_state "
-            "(user_id, reset_at, summary, through_message_id, updated_at) "
-            "VALUES (?, ?, '', 0, ?)",
+            "(user_id, reset_at, summary, episodes_json, through_message_id, updated_at) "
+            "VALUES (?, ?, '', '', 0, ?)",
             (user_id, reset_at, now),
         )
     elif row["reset_at"] != reset_at:
         conn.execute(
             "UPDATE conversation_summary_state SET reset_at = ?, summary = '', "
-            "through_message_id = 0, last_success_at = NULL, last_error = NULL, "
-            "updated_at = ? WHERE user_id = ?",
+            "episodes_json = '', through_message_id = 0, last_success_at = NULL, "
+            "last_error = NULL, updated_at = ? WHERE user_id = ?",
             (reset_at, now, user_id),
         )
     return conn.execute(
@@ -1565,6 +1567,235 @@ def _conversation_summary_window(
             "and MAX_HISTORY_TURNS must be positive"
         )
     return high_water, retained
+
+
+def _parse_iso_dt(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=TZ)
+
+
+def _estimate_turn_tokens(turn: dict) -> int:
+    from mochi.token_estimator import estimate_tokens
+
+    total = 0
+    for message in turn.get("messages") or ():
+        total += estimate_tokens(str(message.get("content") or "")) + 12
+    return total
+
+
+def _parse_active_episodes(
+    raw_json: str,
+    *,
+    now: datetime,
+    max_episodes: int,
+    max_hours: int,
+) -> list[dict]:
+    if not raw_json:
+        return []
+    try:
+        parsed = json.loads(raw_json)
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    cutoff = now - timedelta(hours=max_hours)
+    active: list[dict] = []
+    for item in parsed:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        ended_dt = _parse_iso_dt(item.get("ended_at"))
+        if ended_dt is not None and ended_dt < cutoff:
+            continue
+        active.append({
+            "start_id": int(item.get("start_id") or 0),
+            "end_id": int(item.get("end_id") or 0),
+            "started_at": item.get("started_at"),
+            "ended_at": item.get("ended_at"),
+            "text": text,
+        })
+    return active[-max(1, int(max_episodes)):]
+
+
+def _render_summary_state(
+    state: sqlite3.Row,
+    messages: list[dict],
+    *,
+    now: datetime,
+) -> tuple[str, str | None, list[dict]]:
+    from mochi.config import CONV_SUMMARY_EPISODE_MAX_HOURS, CONV_SUMMARY_EPISODES_MAX
+
+    raw_json = str(state["episodes_json"] or "").strip()
+    if raw_json:
+        episodes = _parse_active_episodes(
+            raw_json,
+            now=now,
+            max_episodes=CONV_SUMMARY_EPISODES_MAX,
+            max_hours=CONV_SUMMARY_EPISODE_MAX_HOURS,
+        )
+        if not episodes:
+            return "", None, []
+        rendered = "\n\n".join(ep["text"] for ep in episodes)
+        source_time = episodes[-1].get("ended_at")
+        return rendered, source_time, episodes
+    legacy = str(state["summary"] or "")
+    if not legacy:
+        return "", None, []
+    through_id = state["through_message_id"]
+    source_time = next(
+        (m["created_at"] for m in messages if m["id"] == through_id),
+        None,
+    )
+    return legacy, source_time, []
+
+
+def plan_conversation_compaction(
+    user_id: int,
+    *,
+    now: datetime | None = None,
+) -> dict:
+    """Dual token-watermark + idle-aligned compaction planner returning a claim when due."""
+    from mochi.config import (
+        CONV_SUMMARY_BATCH_TURNS,
+        CONV_WINDOW_HARD_HIGH_TOKENS,
+        CONV_WINDOW_IDLE_MINUTES,
+        CONV_WINDOW_LOW_TOKENS,
+        CONV_WINDOW_MIN_KEEP_TURNS,
+        CONV_WINDOW_SOFT_HIGH_TOKENS,
+        MAX_HISTORY_TURNS,
+    )
+
+    now = now or datetime.now(TZ)
+    conn = _connect()
+    try:
+        state = _ensure_conversation_summary_state(conn, user_id)
+        messages = _eligible_conversation_messages(
+            conn, user_id, reset_at=state["reset_at"],
+        )
+        turns = [
+            turn for turn in _pair_conversation_turns(messages)
+            if turn["through_message_id"] > state["through_message_id"]
+        ]
+        conn.commit()
+        turn_tokens = [_estimate_turn_tokens(t) for t in turns]
+        window_tokens = sum(turn_tokens)
+        if len(turns) <= CONV_WINDOW_MIN_KEEP_TURNS:
+            return {
+                "due": False,
+                "reason": "below_min_keep",
+                "window_tokens": window_tokens,
+                "pending_turns": len(turns),
+                "retry_after_seconds": None,
+                "claim": None,
+            }
+
+        last_msg_dt = _parse_iso_dt(messages[-1]["created_at"]) if messages else None
+        idle_seconds = (
+            max(0.0, (now - last_msg_dt).total_seconds())
+            if last_msg_dt is not None else float(CONV_WINDOW_IDLE_MINUTES * 60)
+        )
+        idle_target_s = float(CONV_WINDOW_IDLE_MINUTES * 60)
+        is_idle = idle_seconds >= idle_target_s
+
+        reason: str | None = None
+        if window_tokens >= CONV_WINDOW_HARD_HIGH_TOKENS:
+            reason = "hard_tokens"
+        elif window_tokens >= CONV_WINDOW_SOFT_HIGH_TOKENS:
+            if is_idle:
+                reason = "soft_idle"
+            else:
+                return {
+                    "due": False,
+                    "reason": "waiting_idle",
+                    "window_tokens": window_tokens,
+                    "pending_turns": len(turns),
+                    "retry_after_seconds": max(1.0, idle_target_s - idle_seconds),
+                    "claim": None,
+                }
+        elif len(turns) >= CONV_SUMMARY_BATCH_TURNS:
+            if is_idle:
+                reason = "turns_idle"
+            else:
+                return {
+                    "due": False,
+                    "reason": "waiting_idle",
+                    "window_tokens": window_tokens,
+                    "pending_turns": len(turns),
+                    "retry_after_seconds": max(1.0, idle_target_s - idle_seconds),
+                    "claim": None,
+                }
+        else:
+            return {
+                "due": False,
+                "reason": "below_watermark",
+                "window_tokens": window_tokens,
+                "pending_turns": len(turns),
+                "retry_after_seconds": None,
+                "claim": None,
+            }
+
+        # Retain newest turns up to CONV_WINDOW_LOW_TOKENS and MAX_HISTORY_TURNS,
+        # while always keeping at least CONV_WINDOW_MIN_KEEP_TURNS complete turns.
+        min_keep = CONV_WINDOW_MIN_KEEP_TURNS
+        max_keep = min(len(turns) - 1, max(min_keep, MAX_HISTORY_TURNS))
+        keep_count = 0
+        kept_tokens = 0
+        for tok in reversed(turn_tokens):
+            if keep_count < min_keep:
+                kept_tokens += tok
+                keep_count += 1
+            elif kept_tokens + tok <= CONV_WINDOW_LOW_TOKENS and keep_count < max_keep:
+                kept_tokens += tok
+                keep_count += 1
+            else:
+                break
+        retire_count = len(turns) - keep_count
+        if retire_count < 1:
+            return {
+                "due": False,
+                "reason": "below_watermark",
+                "window_tokens": window_tokens,
+                "pending_turns": len(turns),
+                "retry_after_seconds": None,
+                "claim": None,
+            }
+        batch = turns[:retire_count]
+        first_msg = batch[0]["messages"][0]
+        last_msg = batch[-1]["messages"][-1]
+        claim = {
+            "user_id": user_id,
+            "reset_at": state["reset_at"],
+            "summary": state["summary"],
+            "episodes_json": state["episodes_json"],
+            "through_message_id": state["through_message_id"],
+            "next_through_message_id": batch[-1]["through_message_id"],
+            "turns": batch,
+            "episode_mode": True,
+            "episode_start_id": int(first_msg["id"]),
+            "episode_started_at": first_msg.get("created_at"),
+            "episode_ended_at": last_msg.get("created_at"),
+            "reason": reason,
+            "window_tokens": window_tokens,
+        }
+        return {
+            "due": True,
+            "reason": reason,
+            "window_tokens": window_tokens,
+            "pending_turns": len(turns),
+            "kept_turns": keep_count,
+            "remaining_tokens": kept_tokens,
+            "retry_after_seconds": None,
+            "claim": claim,
+        }
+    finally:
+        conn.close()
 
 
 def get_conversation_summary_batch(
@@ -1601,7 +1832,10 @@ def get_conversation_summary_batch(
 
 def save_conversation_summary(claim: dict, summary: str) -> bool:
     """Atomically advance only if reset epoch and cursor still match."""
-    now = datetime.now(TZ).isoformat()
+    from mochi.config import CONV_SUMMARY_EPISODE_MAX_HOURS, CONV_SUMMARY_EPISODES_MAX
+
+    now_dt = datetime.now(TZ)
+    now = now_dt.isoformat()
     conn = _connect()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -1617,12 +1851,44 @@ def save_conversation_summary(claim: dict, summary: str) -> bool:
         ):
             conn.rollback()
             return False
+        if claim.get("episode_mode"):
+            episodes = _parse_active_episodes(
+                str(state["episodes_json"] or ""),
+                now=now_dt,
+                max_episodes=CONV_SUMMARY_EPISODES_MAX,
+                max_hours=CONV_SUMMARY_EPISODE_MAX_HOURS,
+            )
+            turns = claim.get("turns") or []
+            start_id = claim.get("episode_start_id") or (
+                int(turns[0]["messages"][0]["id"]) if turns else 0
+            )
+            started_at = claim.get("episode_started_at") or (
+                turns[0]["messages"][0].get("created_at") if turns else now
+            )
+            ended_at = (
+                turns[-1]["messages"][-1].get("created_at")
+                if turns else claim.get("episode_ended_at") or now
+            )
+            episodes.append({
+                "start_id": int(start_id),
+                "end_id": int(claim["next_through_message_id"]),
+                "started_at": started_at,
+                "ended_at": ended_at,
+                "text": summary.strip(),
+            })
+            episodes = episodes[-max(1, int(CONV_SUMMARY_EPISODES_MAX)):]
+            episodes_json = json.dumps(episodes, ensure_ascii=False)
+            rendered_summary = "\n\n".join(ep["text"] for ep in episodes)
+        else:
+            episodes_json = ""
+            rendered_summary = summary
         conn.execute(
-            "UPDATE conversation_summary_state SET summary = ?, "
+            "UPDATE conversation_summary_state SET summary = ?, episodes_json = ?, "
             "through_message_id = ?, last_success_at = ?, last_error = NULL, "
             "updated_at = ? WHERE user_id = ?",
             (
-                summary,
+                rendered_summary,
+                episodes_json,
                 claim["next_through_message_id"],
                 now,
                 now,
@@ -1681,27 +1947,37 @@ def get_conversation_context(
     """Return recent conversation, delivered standalone replies and overflow."""
     conn = _connect()
     try:
+        now_dt = datetime.now(TZ)
         if include_summary:
             state = _ensure_conversation_summary_state(conn, user_id)
             reset_at = state["reset_at"]
-            summary = state["summary"]
             through_message_id = state["through_message_id"]
         else:
+            state = None
             reset_at = _current_context_reset(conn, user_id)
-            summary = ""
             through_message_id = 0
 
         messages = _eligible_conversation_messages(
             conn, user_id, reset_at=reset_at,
         )
+        if state is not None:
+            summary, summary_source_time, _ = _render_summary_state(
+                state, messages, now=now_dt,
+            )
+        else:
+            summary, summary_source_time = "", None
         turns = _pair_conversation_turns(messages)
-        recent = turns[-max(1, int(recent_turns)):]
+        window_turns = (
+            [turn for turn in turns if turn["through_message_id"] > through_message_id]
+            if include_summary and through_message_id > 0
+            else turns
+        )
+        recent = window_turns[-max(1, int(recent_turns)):]
         recent_ids = {turn["through_message_id"] for turn in recent}
         overflow = (
             [
-                turn for turn in turns
-                if turn["through_message_id"] > through_message_id
-                and turn["through_message_id"] not in recent_ids
+                turn for turn in window_turns
+                if turn["through_message_id"] not in recent_ids
             ]
             if include_summary
             else []
@@ -1785,13 +2061,7 @@ def get_conversation_context(
         conn.commit()
         return {
             "summary": summary,
-            "summary_source_time": next(
-                (
-                    message["created_at"] for message in messages
-                    if message["id"] == through_message_id
-                ),
-                None,
-            ) if summary else None,
+            "summary_source_time": summary_source_time,
             "through_message_id": through_message_id,
             "overflow": overflow_messages,
             "recent": recent_messages,
@@ -1804,26 +2074,41 @@ def get_conversation_context(
 def get_conversation_summary_status(
     user_id: int, batch_turns: int = 20,
 ) -> dict:
-    """Expose cursor, complete pending turns, and the latest worker result."""
+    """Expose cursor, complete pending turns, token watermarks, and latest worker result."""
+    from mochi.config import (
+        CONV_WINDOW_HARD_HIGH_TOKENS,
+        CONV_WINDOW_IDLE_MINUTES,
+        CONV_WINDOW_LOW_TOKENS,
+        CONV_WINDOW_SOFT_HIGH_TOKENS,
+    )
+
     high_water, retained = _conversation_summary_window(batch_turns, None)
+    now_dt = datetime.now(TZ)
     conn = _connect()
     try:
         state = _ensure_conversation_summary_state(conn, user_id)
-        pending = sum(
-            turn["through_message_id"] > state["through_message_id"]
-            for turn in _pair_conversation_turns(
-                _eligible_conversation_messages(
-                    conn, user_id, reset_at=state["reset_at"],
-                )
-            )
+        messages = _eligible_conversation_messages(
+            conn, user_id, reset_at=state["reset_at"],
         )
+        pending_turns_list = [
+            turn for turn in _pair_conversation_turns(messages)
+            if turn["through_message_id"] > state["through_message_id"]
+        ]
+        _, _, active_episodes = _render_summary_state(state, messages, now=now_dt)
+        window_tokens = sum(_estimate_turn_tokens(t) for t in pending_turns_list)
         conn.commit()
         result = dict(state)
         result.update({
-            "pending_turns": pending,
+            "pending_turns": len(pending_turns_list),
             "batch_turns": high_water,
             "retained_turns": retained,
             "retire_turns": high_water - retained,
+            "window_tokens": window_tokens,
+            "soft_high_tokens": CONV_WINDOW_SOFT_HIGH_TOKENS,
+            "hard_high_tokens": CONV_WINDOW_HARD_HIGH_TOKENS,
+            "low_tokens": CONV_WINDOW_LOW_TOKENS,
+            "idle_minutes": CONV_WINDOW_IDLE_MINUTES,
+            "active_episodes": len(active_episodes),
         })
         return result
     finally:

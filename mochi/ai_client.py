@@ -608,7 +608,7 @@ def _build_prompt_zones(user_id: int, capability_context: str = "",
             capability_parts.append((f"skill_prompt.{index}", section))
 
     from mochi.config import BUBBLE_ENABLED
-    if BUBBLE_ENABLED and not is_dream and not is_autonomous:
+    if BUBBLE_ENABLED and not is_dream:
         bubble_inst = get_prompt("system_chat/_bubble")
         if bubble_inst:
             capability_parts.append(("bubble", bubble_inst))
@@ -1296,7 +1296,8 @@ async def _chat(
             )
 
     split_turn_context = (
-        (message is not None and runtime_entry is None) or is_autonomous or is_self_reminder
+        (message is not None and runtime_entry is None)
+        or is_autonomous or is_self_reminder or is_bedtime
     )
     summary_context = (
         _format_conversation_summary(
@@ -1407,7 +1408,7 @@ async def _chat(
                 ]
             resident_names = [
                 tool["function"]["name"] for tool in turn_plan.resident_definitions
-            ] + ["request_tools", ENTER_BEDTIME_TOOL_NAME]
+            ] + ["request_tools"]
             main_turn = client.start_main_turn(
                 messages[:current_index], availability.provider_tools(),
                 identity=zones.identity, key=f"mochibot-main:{user_id}",

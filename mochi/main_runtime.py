@@ -55,7 +55,7 @@ def context_policy(entry: "MainRuntimeEntry | None") -> ContextPolicy:
             recent_turns=2,
             trailing_history=False,
             auto_recall=False,
-            prompt_sections=False,
+            prompt_sections=True,
             temporal_context=True,
         )
     if entry.kind == "dream":

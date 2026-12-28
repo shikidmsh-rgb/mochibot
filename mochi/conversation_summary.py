@@ -7,10 +7,10 @@ import logging
 
 from mochi.config import CONV_SUMMARY_BATCH_TURNS, MAX_HISTORY_TURNS
 from mochi.db import (
-    get_conversation_summary_batch,
     get_conversation_summary_status,
     list_conversation_summary_users,
     log_usage,
+    plan_conversation_compaction,
     record_conversation_summary_error,
     save_conversation_summary,
 )
@@ -26,6 +26,7 @@ SUMMARY_RETAINED_TURNS = MAX_HISTORY_TURNS
 SUMMARY_CONTEXT_MAX_TOKENS = 16_000
 SUMMARY_GENERATION_MIN_TOKENS = 1_200
 _tasks: dict[int, asyncio.Task] = {}
+_idle_timers: dict[int, asyncio.TimerHandle] = {}
 
 
 class SummaryContextError(ValueError):
@@ -33,10 +34,10 @@ class SummaryContextError(ValueError):
 
 
 def _summary_input(claim: dict) -> str:
-    previous = claim["summary"].strip() or "(empty)"
+    previous = "" if claim.get("episode_mode") else claim["summary"].strip()
     lines = [
         "<previous_summary>",
-        previous,
+        previous or "(empty)",
         "</previous_summary>",
         "",
         "<new_turns>",
@@ -142,18 +143,32 @@ async def _generate_summary(claim: dict) -> str:
     return summary
 
 
+def _schedule_idle_retry(user_id: int, delay_seconds: float) -> None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    prev = _idle_timers.pop(user_id, None)
+    if prev is not None:
+        prev.cancel()
+
+    def _fire() -> None:
+        _idle_timers.pop(user_id, None)
+        schedule_conversation_summary(user_id)
+
+    _idle_timers[user_id] = loop.call_later(max(1.0, float(delay_seconds) + 1.0), _fire)
+
+
 async def _drain_user(user_id: int) -> None:
     failed = False
     try:
         while True:
-            claim = await asyncio.to_thread(
-                get_conversation_summary_batch,
-                user_id,
-                SUMMARY_BATCH_SIZE,
-                retained_turns=SUMMARY_RETAINED_TURNS,
-            )
-            if claim is None:
+            plan = await asyncio.to_thread(plan_conversation_compaction, user_id)
+            if not plan["due"]:
+                if plan.get("reason") == "waiting_idle" and plan.get("retry_after_seconds"):
+                    _schedule_idle_retry(user_id, plan["retry_after_seconds"])
                 return
+            claim = plan["claim"]
             while True:
                 try:
                     summary = await _generate_summary(claim)
@@ -169,6 +184,7 @@ async def _drain_user(user_id: int) -> None:
                             **claim,
                             "turns": turns,
                             "next_through_message_id": turns[-1]["through_message_id"],
+                            "episode_ended_at": turns[-1]["messages"][-1].get("created_at"),
                         }
                         log.info("Reducing summary batch to %d complete turns", len(turns))
                         continue
@@ -190,28 +206,31 @@ async def _drain_user(user_id: int) -> None:
             )
             if saved:
                 log.info(
-                    "Conversation summary advanced for user %d through message %d",
+                    "Conversation summary advanced for user %d through message %d (reason=%s, tokens=%d)",
                     user_id,
                     claim["next_through_message_id"],
+                    claim.get("reason", "batch"),
+                    claim.get("window_tokens", 0),
                 )
     finally:
         current = asyncio.current_task()
         if _tasks.get(user_id) is current:
             del _tasks[user_id]
         if not failed:
-            status = await asyncio.to_thread(
-                get_conversation_summary_status,
-                user_id,
-                SUMMARY_BATCH_SIZE,
-            )
-            if status["pending_turns"] >= SUMMARY_BATCH_SIZE:
+            plan = await asyncio.to_thread(plan_conversation_compaction, user_id)
+            if plan["due"]:
                 asyncio.get_running_loop().call_soon(
                     schedule_conversation_summary, user_id,
                 )
+            elif plan.get("reason") == "waiting_idle" and plan.get("retry_after_seconds"):
+                _schedule_idle_retry(user_id, plan["retry_after_seconds"])
 
 
 def schedule_conversation_summary(user_id: int) -> asyncio.Task | None:
     """Start one non-blocking worker per user; duplicate wakeups coalesce."""
+    prev_timer = _idle_timers.pop(user_id, None)
+    if prev_timer is not None:
+        prev_timer.cancel()
     existing = _tasks.get(user_id)
     if existing is not None and not existing.done():
         return existing
@@ -226,6 +245,13 @@ def schedule_conversation_summary(user_id: int) -> asyncio.Task | None:
     )
     _tasks[user_id] = task
     return task
+
+
+def maybe_schedule_idle_summary(user_id: int) -> asyncio.Task | None:
+    """Periodic heartbeat hook: avoid cancelling an already-armed idle timer."""
+    if user_id in _idle_timers:
+        return None
+    return schedule_conversation_summary(user_id)
 
 
 def resume_conversation_summaries() -> None:

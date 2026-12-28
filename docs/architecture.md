@@ -161,7 +161,7 @@ Activations use the provider's user input channel,
 not owner authority, and are never persisted as user messages or extracted into
 memory. Existing execution receipts remain separate from these speech records.
 
-For owner message turns, Free Time and Self Reminders, the leading system prompt
+For owner message turns, Free Time, Self Reminders and Bedtime, the leading system prompt
 holds stable identity and shared guidance. Current tool guides, loadable capability
 lists and entry instructions remain separate native system content, never facts
 or owner speech. OpenAI-compatible protocols place those instructions after
@@ -170,13 +170,14 @@ once as read-only historical context before recent conversation, with the source
 boundary message's local time (or explicitly unknown), not its generation time.
 It uses the provider's user input channel without becoming an owner message or
 entering persisted history, recall queries, or memory extraction. Summary
-generation still uses only the previous summary and retiring complete turns.
+generation produces independent episodes for retiring batches of complete turns
+(while keeping legacy rolling summaries readable).
 Per-turn facts — the history time table, today, recent operations, recalled
-memory, habit snapshot and current time — travel as one read-only
+memory, habit snapshot, bedtime review and current time — travel as one read-only
 `turn_context` message just before the
 current input and are never persisted. Late-loaded habit facts use the same
-read-only boundary at the round in which they become available. Bedtime and
-Dream retain their specialized system layouts. History selection, retention,
+read-only boundary at the round in which they become available. Dream retains
+its specialized system layout. History selection, retention,
 original message roles and storage do not change to manufacture cache hits.
 
 Every model registration stores an explicit API protocol: Chat Completions,
@@ -196,8 +197,8 @@ user's choices. Validation rejects only protocol-incompatible options, not unkno
 model names. The UI retains advanced compatibility controls and a restore-defaults
 action. These optimizations never affect Lite or select another model.
 `mochi/native_payload.py` owns only native request representation, not tool
-selection, permissions or execution. It covers authorized owner chat, Free Time
-and Self Reminders; Bedtime and Dream retain their ordinary provider path.
+selection, permissions or execution. It covers authorized owner chat, Free Time,
+Self Reminders and Bedtime; Dream retains its ordinary provider path.
 
 Responses can mark identity and stable-history text boundaries while retaining
 implicit 30-minute caching. Its independent `additional_tools` option leaves
@@ -601,18 +602,24 @@ reviews the bounded Memory Item package and active graph, using semantic
 judgment to keep only durable user-life relationships. Deterministic code
 enforces type, predicate, evidence, snapshot, and transaction boundaries.
 
-Conversation context uses a durable per-user rolling summary as its raw-window
-boundary. Raw completed turns normally append until the configured high-water
-mark (default 20). Personality-free Lite combines the oldest batch with the
-previous summary, leaving the newest complete turns raw (default 10); SQLite
-commits summary and cursor together only after a successful result. A bounded
-oversize batch can retire fewer complete turns without reducing the trigger
-threshold. Until then Main receives the durable previous summary, every
-unsummarized complete turn, and at least the recent role-true window. Delivered
+Conversation context uses a durable per-user L1 episode summary store as its
+raw-window boundary. Raw completed turns append untouched during active chat so
+the provider prefix cache stays warm, until either the soft token watermark
+(default 10,000 tokens, or the configured turn high-water mark, default 20)
+meets an idle pause (default 25 minutes, checked via a coalesced idle timer and
+heartbeat) or the hard token ceiling (default 16,000 tokens) is reached. When
+compaction runs, personality-free Lite summarizes the oldest retiring batch down
+to the low token watermark (default 5,500 tokens, always retaining at least 4
+complete turns) into an independent episode appended to `episodes_json` (up to
+4 active episodes, expiring naturally after 48 hours without summary-of-summary
+re-rewriting); SQLite commits summary state and cursor together only after a
+successful result. A bounded oversize batch can retire fewer complete turns
+without reducing the trigger threshold. Main receives the rendered active
+episodes and only raw turns strictly newer than the committed cursor. Delivered
 standalone messages are selected against that whole raw window, subject to their
 existing separate bounds. Existing summaries and source records are not rebuilt.
 Context reset starts
-a clean summary epoch and rejects any in-flight result from the old epoch.
+a clean summary epoch (clearing episodes) and rejects any in-flight result from the old epoch.
 On the official DeepSeek adapter, both summary generation and its bounded
 compression retry disable thinking per request, without changing shared model
 defaults, Main, Dream, or other Lite tasks.
