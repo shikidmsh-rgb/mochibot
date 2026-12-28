@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.2.0
+
+- **支持 ChatGPT Plus / Pro 订阅直连**：在后台「模型」页通过官方 Sign in with ChatGPT 授权即可直接拉取并选用订阅可用模型，无需额外申请 API Key；自动启用隐式前缀缓存路由（`session_id` + `prompt_cache_key`）与动态工具复用（`responses_additional_tools`），大幅降低订阅额度消耗。
+- **修复 Gemini 历史工具调用校验**：兼容历史对话中未带签名的 `tool_calls`，避免切换至 Gemini 原生接口后报错。
+- **更新首页 README 与使用文档**：突出免 API Key 上手流程、真实陪伴场景与架构入口。
+
 ## v1.1.0
 
 - Mochi 换上了三色团子新头像。本地新安装不用再填 `ADMIN_TOKEN`。
