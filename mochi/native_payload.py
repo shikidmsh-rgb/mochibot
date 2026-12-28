@@ -31,7 +31,7 @@ class NativeOptions:
         if auth_type == "chatgpt_oauth":
             defaults = {
                 "explicit_cache": False,
-                "responses_additional_tools": False,
+                "responses_additional_tools": True,
                 "anthropic_deferred_tools": False,
             }
         else:

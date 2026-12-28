@@ -2447,9 +2447,9 @@ function onVendorChange() {
     protocolGroup.style.display = 'none';
     oauthNotice.style.display = 'block';
     nativeGroup.style.display = 'none';
-    for (const id of ['mm-explicit-cache', 'mm-additional-tools', 'mm-deferred-tools']) {
-      document.getElementById(id).checked = false;
-    }
+    document.getElementById('mm-explicit-cache').checked = false;
+    document.getElementById('mm-additional-tools').checked = true;
+    document.getElementById('mm-deferred-tools').checked = false;
     urlEl.readOnly = true;
     urlEl.value = preset.baseUrl;
     _lastAutoBaseUrl = preset.baseUrl;
@@ -2688,7 +2688,7 @@ async function saveModelFromModal(stayOpen) {
     api_key: isOAuth ? '' : ((_modelEditName && !apiKey) ? '__KEEP__' : (copyingCredentials ? '' : apiKey)),
     base_url: isOAuth ? preset.baseUrl : (sourceModel?.base_url || (preset.fixedBaseUrl ? preset.baseUrl : enteredBaseUrl)),
     native_options: isOAuth
-      ? {explicit_cache: false, responses_additional_tools: false, anthropic_deferred_tools: false}
+      ? {explicit_cache: false, responses_additional_tools: true, anthropic_deferred_tools: false}
       : {
           explicit_cache: document.getElementById('mm-explicit-cache').checked,
           responses_additional_tools: document.getElementById('mm-additional-tools').checked,

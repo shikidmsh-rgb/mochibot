@@ -272,7 +272,9 @@ class LLMProvider(ABC):
     ) -> ResponsesTurn | AnthropicTurn | None:
         options = self.native_options
         if self.provider_name() == "openai" and (
-            options.explicit_cache or options.responses_additional_tools
+            options.explicit_cache
+            or options.responses_additional_tools
+            or getattr(self, "_auth_type", "api_key") == "chatgpt_oauth"
         ):
             return ResponsesTurn(
                 messages, tools, identity=identity, key=key,
@@ -919,6 +921,16 @@ class OpenAIProvider(_OpenAICompatChat, LLMProvider):
             if json_mode:
                 kwargs["text"] = {"format": {"type": "json_object"}}
             if self._auth_type == "chatgpt_oauth":
+                scope = (
+                    main_turn.cache.key
+                    if main_turn is not None and main_turn.cache.key
+                    else f"mochibot-oauth:{self._model}"
+                )
+                oauth_sid = str(uuid.uuid5(uuid.NAMESPACE_URL, scope))
+                kwargs.setdefault("prompt_cache_key", oauth_sid)
+                headers = dict(kwargs.get("extra_headers") or {})
+                headers.setdefault("session_id", oauth_sid)
+                kwargs["extra_headers"] = headers
                 kwargs["stream"] = True
 
                 def _create_streamed(**call_kwargs):
@@ -1694,12 +1706,8 @@ def validate_native_options(
     if auth_type == "chatgpt_oauth":
         if provider != "openai" or api_protocol != "responses":
             raise ValueError("ChatGPT 订阅认证仅支持 OpenAI Responses 接口")
-        if (
-            options.explicit_cache
-            or options.responses_additional_tools
-            or options.anthropic_deferred_tools
-        ):
-            raise ValueError("ChatGPT 订阅模式不支持显式缓存边界或追加工具扩展选项")
+        if options.explicit_cache or options.anthropic_deferred_tools:
+            raise ValueError("ChatGPT 订阅模式不支持显式缓存边界或 Anthropic 扩展选项")
         return
     responses = api_protocol == "responses"
     if options.explicit_cache and api_protocol not in {"responses", "messages"}:

@@ -352,8 +352,9 @@ subscription OAuth), DeepSeek, Anthropic/Claude, and Gemini.
 ChatGPT subscription OAuth (`auth_type=chatgpt_oauth`) uses OpenAI's dynamic
 PKCE client flow, stores encrypted rotating tokens in `skill_config`, locks
 requests to `https://api.openai.com/v1` via streaming Responses without
-`temperature` or custom cache/tool extensions, and discovers available models
-from `/v1/models`.
+`temperature` or `explicit_cache`, attaches a deterministic `session_id` header
+and `prompt_cache_key` for implicit prefix caching alongside
+`responses_additional_tools`, and discovers available models from `/v1/models`.
 DeepSeek uses its OpenAI-compatible endpoint through the OpenAI adapter;
 Anthropic uses its Messages adapter; Gemini uses its native v1beta
 `generateContent` adapter (including `thoughtSignature` passthrough). A
