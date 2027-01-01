@@ -424,7 +424,14 @@
         const pane = qs("pane-today");
         if (!ov || !pane) return;
 
-        qs("hero-badge").textContent = `${CFG.appName || "Mochi"} 的小屋`;
+        const badgeEl = qs("hero-badge");
+        if (badgeEl && !badgeEl.textContent.trim()) {
+          badgeEl.textContent = `${CFG.appName || "Mochi"} 的小屋`;
+        }
+        const footerTip = qs("footer-tip");
+        if (footerTip && CFG.mode === "custom") {
+          footerTip.hidden = true;
+        }
         qs("hero-date").textContent = formatDateCN(ov.date);
         const hDone = (ov.habits || []).filter(h => h.done >= h.target).length;
         const hTotal = (ov.habits || []).length;
