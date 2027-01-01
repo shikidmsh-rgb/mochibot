@@ -218,6 +218,28 @@ def create_self_reminder(
             conn.close()
 
 
+def recent_reminder_outcomes(user_id: int) -> list[dict]:
+    """Only retained terminal records, without reminder content or delivery details."""
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            """SELECT kind, COALESCE(handled_at, delivered_at) AS finished_at,
+                      CASE WHEN status = 'failed' THEN 'failed'
+                           ELSE COALESCE(outcome, status) END AS outcome
+               FROM reminders WHERE user_id = ? AND status IN ('delivered', 'expired', 'failed')
+                 AND COALESCE(handled_at, delivered_at) IS NOT NULL
+               ORDER BY finished_at DESC, id DESC LIMIT 5""",
+            (user_id,),
+        ).fetchall()
+        return [
+            {"kind": row["kind"], "outcome": row["outcome"],
+             "handled_at": datetime.fromisoformat(row["finished_at"]).astimezone(TZ).isoformat()}
+            for row in rows
+        ]
+    finally:
+        conn.close()
+
+
 def get_active_reminders(user_id: int) -> list[dict]:
     conn = _connect()
     try:

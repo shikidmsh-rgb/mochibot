@@ -8,7 +8,7 @@ Both the checkup skill handler and admin API call run_checkup().
 
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from mochi.token_estimator import estimate_tokens
 
@@ -106,6 +106,33 @@ def _check_memory(user_id: int) -> dict:
     }
 
 
+def _check_usage(now: datetime) -> dict:
+    """Count logged calls. An unreported cache read is distinct from a miss."""
+    from mochi.db import _connect
+
+    conn = _connect()
+    try:
+        return {
+            period: dict(conn.execute(
+                """SELECT COUNT(*) AS calls, COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                          SUM(cached_prompt_tokens) AS cache_read_tokens,
+                          COUNT(cached_prompt_tokens) AS cache_reported_calls,
+                          AVG(cached_prompt_tokens > 0) AS cache_hit_rate
+                   FROM usage_log WHERE created_at >= ? AND created_at <= ?""",
+                ((now - duration).isoformat(), now.isoformat()),
+            ).fetchone())
+            for period, duration in (("24h", timedelta(hours=24)), ("7d", timedelta(days=7)))
+        }
+    finally:
+        conn.close()
+
+
+def _check_reminders(user_id: int) -> dict:
+    from mochi.skills.reminder.queries import recent_reminder_outcomes
+
+    return {"recent": recent_reminder_outcomes(user_id)}
+
+
 def _check_runtime() -> dict:
     """Check recent errors."""
     from mochi.error_buffer import get_recent_errors
@@ -121,10 +148,11 @@ def run_checkup(user_id: int = 0) -> dict:
     Each category is independently try/excepted so one failure
     does not block the others.
 
-    Returns a dict with keys: prompt_size, database, memory, runtime, checked_at.
+    Usage windows share the same cutoff as checked_at.
     """
-    from mochi.config import OWNER_USER_ID
+    from mochi.config import OWNER_USER_ID, TZ
     uid = user_id or OWNER_USER_ID
+    now = datetime.now(TZ)
 
     result = {}
 
@@ -133,6 +161,8 @@ def run_checkup(user_id: int = 0) -> dict:
         ("database", _check_database, ()),
         ("memory", _check_memory, (uid,)),
         ("runtime", _check_runtime, ()),
+        ("usage", _check_usage, (now,)),
+        ("reminders", _check_reminders, (uid,)),
     ]:
         try:
             result[key] = fn(*args)
@@ -140,7 +170,6 @@ def run_checkup(user_id: int = 0) -> dict:
             log.error("Checkup section '%s' failed: %s", key, e, exc_info=True)
             result[key] = {"error": str(e)}
 
-    from mochi.config import TZ
-    result["checked_at"] = datetime.now(TZ).isoformat(timespec="seconds")
+    result["checked_at"] = now.isoformat(timespec="seconds")
 
     return result

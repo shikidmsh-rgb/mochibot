@@ -1,6 +1,7 @@
 """Checkup skill — thin wrapper around mochi.checkup_core."""
 
 import logging
+from datetime import datetime
 from mochi.skills.base import Skill, SkillContext, SkillResult
 
 log = logging.getLogger(__name__)
@@ -20,7 +21,7 @@ def _format_markdown(data: dict) -> str:
     # ── Prompt size ──
     ps = data.get("prompt_size")
     if isinstance(ps, dict) and "error" not in ps:
-        lines.append("### Prompt 体积")
+        lines.append("### 基础 Prompt 体积")
         lines.append("| 项目 | 字符 | Token |")
         lines.append("|------|------|-------|")
         for name, info in ps.get("identity_prompts", {}).items():
@@ -31,7 +32,7 @@ def _format_markdown(data: dict) -> str:
         budget_mark = " ⚠ 超出预算" if cm.get("over_budget") else ""
         lines.append(f"\nCore Memory: {cm.get('tokens', '?')} / {cm.get('max_tokens', '?')} tokens{budget_mark}\n")
     elif isinstance(ps, dict):
-        lines.append(f"### Prompt 体积\n❌ {ps.get('error', 'unknown error')}\n")
+        lines.append(f"### 基础 Prompt 体积\n❌ {ps.get('error', 'unknown error')}\n")
 
     # ── Database ──
     db = data.get("database")
@@ -66,6 +67,39 @@ def _format_markdown(data: dict) -> str:
         lines.append("")
     elif isinstance(rt, dict):
         lines.append(f"### 运行状态\n❌ {rt.get('error', 'unknown error')}\n")
+
+    usage = data.get("usage", {})
+    if "error" in usage:
+        lines.append(f"### Token 用量\n❌ {usage['error']}\n")
+    elif usage:
+        lines.extend([
+            "### Token 用量",
+            "| 时间范围 | 调用次数 | 总 Token | 缓存读取 Token | 缓存命中请求占比 |",
+            "|---|---|---|---|---|",
+        ])
+        for key, label in (("24h", "近 24 小时"), ("7d", "近 7 天")):
+            row = usage[key]
+            cached = row["cache_read_tokens"]
+            rate = row["cache_hit_rate"]
+            read = f"{cached:,}" if cached is not None else "未上报"
+            hit = f"{rate:.1%}" if rate is not None else "未上报"
+            lines.append(f"| {label} | {row['calls']:,} | {row['total_tokens']:,} | {read} | {hit} |")
+        lines.append("\n仅统计已记录的调用。缓存命中请求占比仅计算已上报缓存数据的请求。\n")
+
+    reminders = data.get("reminders", {})
+    if "error" in reminders:
+        lines.append(f"### 最近的提醒处理结果\n❌ {reminders['error']}\n")
+    elif reminders:
+        lines.extend(["### 最近的提醒处理结果", "| 处理时间 | 类型 | 结果 |", "|---|---|---|"])
+        outcomes = {
+            "delivered": "已送达", "handled": "已处理，未发送消息",
+            "no_op": "主动跳过", "expired": "已过期", "failed": "执行失败",
+        }
+        for row in reminders["recent"]:
+            when = datetime.fromisoformat(row["handled_at"]).strftime("%m-%d %H:%M")
+            kind = "自我提醒" if row["kind"] == "self" else "用户提醒"
+            lines.append(f"| {when} | {kind} | {outcomes[row['outcome']]} |")
+        lines.append("\n仅显示最近 5 条保留的处理记录，循环提醒的历史结果可能不完整。\n")
 
     lines.append(f"_检查时间: {data.get('checked_at', '?')}_")
     return "\n".join(lines)
