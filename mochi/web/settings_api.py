@@ -194,10 +194,12 @@ def build_settings_router(base: str | None = None) -> APIRouter:
     @router.get(f"{prefix}/api/settings/models", dependencies=[Depends(require_auth)])
     async def settings_get_models():
         _require_admin_extras()
-        from mochi.admin.admin_db import get_tier_assignments, list_models
+        from mochi.admin.admin_db import list_models, list_tier_assignments
+        tiers = list_tier_assignments()
+        assigned = set(tiers.values())
         return JSONResponse(
             {
-                "tiers": get_tier_assignments(),
+                "tiers": tiers,
                 "models": [
                     {
                         "name": m["name"],
@@ -206,6 +208,7 @@ def build_settings_router(base: str | None = None) -> APIRouter:
                         "api_protocol": m["api_protocol"],
                     }
                     for m in list_models(mask_keys=True)
+                    if (m.get("supported", True) and m.get("api_key_set", False)) or m["name"] in assigned
                 ],
             },
             headers={"Cache-Control": "no-store"},
@@ -214,13 +217,27 @@ def build_settings_router(base: str | None = None) -> APIRouter:
     @router.put(f"{prefix}/api/settings/models/{{tier}}", dependencies=[Depends(require_mutation)])
     async def settings_assign_model(tier: Literal["main", "lite"], body: ModelAssignBody):
         _require_admin_extras()
-        from mochi.admin.admin_db import assign_tier
-        from mochi.model_pool import reset_pool
+        from mochi.admin.admin_db import get_model, set_tier_assignment
         try:
-            assign_tier(tier, body.model_name)
-            reset_pool()
+            set_tier_assignment(tier, body.model_name)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        try:
+            entry = get_model(body.model_name, mask_key=False)
+            if entry:
+                from mochi.model_pool import get_pool
+                get_pool().reload_tier(
+                    tier,
+                    entry["provider"],
+                    entry["api_key"],
+                    entry["model"],
+                    entry["base_url"],
+                    entry["native_options"],
+                    api_protocol=entry["api_protocol"],
+                    auth_type=entry.get("auth_type", "api_key"),
+                )
+        except Exception as exc:
+            log.warning("Web settings: tier hot-reload failed for '%s': %s", tier, exc)
         return JSONResponse({"ok": True, "tier": tier, "model_name": body.model_name}, headers={"Cache-Control": "no-store"})
 
     @router.get(f"{prefix}/api/settings/usage", dependencies=[Depends(require_auth)])

@@ -17,7 +17,7 @@ from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Uploa
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from mochi import config
+from mochi import config, room_store
 from mochi.db import _connect
 from mochi.transport.utils import clean_reply_markers, split_bubbles
 from mochi.transport.web import get_web_transport
@@ -191,6 +191,30 @@ def _query_messages(
     }
 
 
+def _resolve_icon_file(filename: str) -> Path | None:
+    """Prefer per-instance custom icon in ``data/room/assets/`` over built-in static assets."""
+    if filename in {"icon-180.png", "icon-192.png", "icon-512.png"}:
+        try:
+            custom, _ = room_store.resolve_asset_file(filename)
+            return custom
+        except room_store.RoomError:
+            pass
+    builtin = (STATIC_DIR / "assets" / filename).resolve()
+    return builtin if builtin.is_file() else None
+
+
+def _icon_version_suffix() -> str:
+    """Return a cache-busting query string when a custom icon exists in ``data/room/assets/``."""
+    mtimes = []
+    for name in ("icon-180.png", "icon-192.png", "icon-512.png"):
+        try:
+            custom, _ = room_store.resolve_asset_file(name)
+            mtimes.append(int(custom.stat().st_mtime))
+        except room_store.RoomError:
+            continue
+    return f"?v={max(mtimes)}" if mtimes else ""
+
+
 def _render_shell_html(base: str) -> str:
     html_path = STATIC_DIR / "index.html"
     raw = html_path.read_text(encoding="utf-8")
@@ -203,22 +227,31 @@ def _render_shell_html(base: str) -> str:
         },
         ensure_ascii=False,
     ).replace("</", "<\\/")
-    return (
+    v = _icon_version_suffix()
+    rendered = (
         raw
         .replace("__BASE_PATH__", base)
         .replace("__APP_NAME__", config.WEB_APP_NAME or "Mochi")
         .replace("__BOOT_JSON__", boot)
     )
+    if v:
+        for name in ("icon-180.png", "icon-192.png", "icon-512.png"):
+            rendered = rendered.replace(f"/assets/{name}", f"/assets/{name}{v}")
+    return rendered
 
 
 def _render_sw_js(base: str) -> str:
     sw_path = STATIC_DIR / "sw.js"
     raw = sw_path.read_text(encoding="utf-8")
-    return (
+    v = _icon_version_suffix()
+    rendered = (
         raw
         .replace("__BASE_PATH__", base)
         .replace("__APP_NAME__", config.WEB_APP_NAME or "Mochi")
     )
+    if v:
+        rendered = rendered.replace("/assets/icon-192.png", f"/assets/icon-192.png{v}")
+    return rendered
 
 
 def create_web_app(base_path: str | None = None) -> FastAPI:
@@ -278,6 +311,7 @@ def create_web_app(base_path: str | None = None) -> FastAPI:
     @app.get(f"{base}/manifest.webmanifest")
     async def manifest():
         app_name = config.WEB_APP_NAME or "Mochi"
+        v = _icon_version_suffix()
         payload = {
             "id": base,
             "name": app_name,
@@ -289,8 +323,8 @@ def create_web_app(base_path: str | None = None) -> FastAPI:
             "background_color": "#f4f5fb",
             "theme_color": "#f4f5fb",
             "icons": [
-                {"src": f"{base}/assets/icon-192.png", "sizes": "192x192", "type": "image/png"},
-                {"src": f"{base}/assets/icon-512.png", "sizes": "512x512", "type": "image/png"},
+                {"src": f"{base}/assets/icon-192.png{v}", "sizes": "192x192", "type": "image/png"},
+                {"src": f"{base}/assets/icon-512.png{v}", "sizes": "512x512", "type": "image/png"},
             ],
         }
         return JSONResponse(
@@ -322,6 +356,11 @@ def create_web_app(base_path: str | None = None) -> FastAPI:
         media_type = _ASSET_MIME.get(pure.suffix.lower())
         if not media_type:
             raise HTTPException(404, "Unsupported asset type.")
+        if len(pure.parts) == 1 and pure.parts[0] in {"icon-180.png", "icon-192.png", "icon-512.png"}:
+            icon_target = _resolve_icon_file(pure.parts[0])
+            if icon_target is None:
+                raise HTTPException(404, "Asset not found.")
+            return FileResponse(icon_target, media_type="image/png", headers={"Cache-Control": "no-cache"})
         assets_root = (STATIC_DIR / "assets").resolve()
         target = (assets_root / Path(*pure.parts)).resolve()
         if not target.is_relative_to(assets_root) or not target.is_file():

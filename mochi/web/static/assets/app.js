@@ -709,7 +709,10 @@
     try {
       const data = await api("settings/models");
       const opts = data.models
-        .map(m => `<option value="${escapeHtml(m.name)}">${escapeHtml(m.name)} (${escapeHtml(m.model)})</option>`)
+        .map(m => {
+          const label = m.model && m.model !== m.name ? `${m.name} (${m.model})` : m.name;
+          return `<option value="${escapeHtml(m.name)}">${escapeHtml(label)}</option>`;
+        })
         .join("");
       root.innerHTML = ["main", "lite"]
         .map(tier => {
@@ -724,13 +727,18 @@
         .join("");
       root.querySelectorAll("select[data-tier-select]").forEach(sel => {
         const tier = sel.dataset.tierSelect;
-        if (data.tiers?.[tier]) sel.value = data.tiers[tier];
+        const prev = data.tiers?.[tier] || "";
+        if (prev) sel.value = prev;
         sel.addEventListener("change", async () => {
+          const next = sel.value;
+          sel.disabled = true;
           try {
-            await api(`settings/models/${tier}`, { method: "PUT", body: { model_name: sel.value } });
-            flash(`已将 ${tier} 切换为 ${sel.value}`);
+            await api(`settings/models/${tier}`, { method: "PUT", body: { model_name: next } });
+            flash(`已将 ${tier === "main" ? "主模型" : "轻量模型"} 切换为 ${next}`);
             loadModelsPage();
           } catch (err) {
+            sel.value = prev;
+            sel.disabled = false;
             flash(err.message || "切换失败");
           }
         });
