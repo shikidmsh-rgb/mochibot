@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.3.1
+
+- **Agent 工具包灵活性与效率升级**：
+  - **`personal_workspace` 读写提速**：单次读取上限由 `12,000` 放宽至 `32,000` 字符；`edit_workspace(action="edit")` 支持原子批量 `edits: [{old_text, new_text}]` 一轮修改多处；`publish_room` 发布前自动校验基础 HTML/本地脚本引用，并返回缺失素材与 CSP 外链告警。
+  - **新增 `run_python` 轻量脚本执行器**：免建扩展包即可在隔离临时目录运行一次性 Python（算账、分析用户上传的聊天文件、生成图表）；写入 `./chat_image.png` 可直接作为图片发回聊天，写入 `./room_assets/` 自动保存为小屋素材。
+  - **新增 `fetch_webpage` 安全网页正文读取**：内置防 SSRF 校验（含重定向复验），支持抓取公网 HTML、纯文本、Markdown 与 JSON 正文，补齐搜索与链接阅读闭环。
+  - **打通生图 → 小屋素材**：`generate_and_send_image` 新增可选参数 `save_as_room_asset`，生成图片可直接存入 `data/room/assets/` 供小屋页面引用。
+- **Web 前端修复与个性化增强**：
+  - 修复前端设置页「模型分配」切换接口与 `model_pool` 实时热重载；优化窄屏模型下拉框排版。
+  - 支持各实例在 `data/room/assets/` 放置自定义 `icon-{180,192,512}.png` 覆盖默认 PWA 图标并自动刷新缓存；顶部栏展示圆形头像。
+
 ## v1.3.0
 
 - **内置三页伴侣 PWA 前端（聊天 / Mochi 的小屋 / 设置）**：运行在独立端口（`WEB_ENABLED=true`，默认 `127.0.0.1:8086`），与 Admin 管理后台物理隔离，可零外部 IM 独立运行，也可与 Telegram / 微信共存。
