@@ -1,0 +1,727 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mochi 的小屋</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: transparent;
+      --surface: rgba(255, 255, 255, 0.92);
+      --surface-solid: #ffffff;
+      --surface-soft: #eef0fa;
+      --surface-tint: rgba(94, 104, 191, 0.06);
+      --ink: #252840;
+      --ink-secondary: #4e5372;
+      --muted: #6f7491;
+      --line: rgba(88, 97, 165, 0.13);
+      --line-strong: rgba(88, 97, 165, 0.24);
+      --accent: #5c65bc;
+      --btn-bg: #5c65bc;
+      --accent-soft: #e7e9fb;
+      --ok: #2f8265;
+      --ok-soft: #e3f4ec;
+      --ok-line: rgba(47, 130, 101, 0.25);
+      --warn: #b85c3f;
+      --hero-bg: linear-gradient(145deg, rgba(255, 255, 255, 0.96) 0%, rgba(238, 241, 253, 0.93) 100%);
+      --shadow: 0 8px 24px rgba(56, 63, 126, 0.06), 0 1px 2px rgba(56, 63, 126, 0.04);
+      --serif: "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;
+      --sans: "PingFang SC", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --surface: rgba(25, 28, 48, 0.9);
+      --surface-solid: #191c30;
+      --surface-soft: #222640;
+      --surface-tint: rgba(141, 151, 240, 0.09);
+      --ink: #eceef9;
+      --ink-secondary: #c1c6e0;
+      --muted: #8e95b7;
+      --line: rgba(164, 174, 240, 0.14);
+      --line-strong: rgba(164, 174, 240, 0.28);
+      --accent: #8f99f4;
+      --btn-bg: #5f69cc;
+      --accent-soft: rgba(143, 153, 244, 0.18);
+      --ok: #5bc49d;
+      --ok-soft: rgba(91, 196, 157, 0.15);
+      --ok-line: rgba(91, 196, 157, 0.3);
+      --warn: #ec8d70;
+      --hero-bg: linear-gradient(145deg, rgba(31, 35, 62, 0.95) 0%, rgba(23, 26, 46, 0.96) 100%);
+      --shadow: 0 10px 28px rgba(4, 5, 14, 0.38);
+    }
+
+    [hidden] { display: none !important; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { margin: 0; padding: 0; background: var(--bg); }
+    body {
+      font-family: var(--sans);
+      font-size: 14.5px;
+      line-height: 1.55;
+      color: var(--ink);
+      padding: 4px 2px 24px;
+    }
+
+    .hero {
+      background: var(--hero-bg);
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      padding: 18px;
+      margin-bottom: 12px;
+      box-shadow: var(--shadow);
+    }
+    .hero-top {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 88px;
+      align-items: center;
+      gap: 10px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 3px 10px;
+      border-radius: 999px;
+      margin-bottom: 7px;
+    }
+    .hero-date { font-family: var(--serif); font-size: 21px; font-weight: 700; line-height: 1.25; }
+    .hero-sub { margin-top: 5px; font-size: 12.5px; color: var(--muted); }
+    .hero-art { width: 88px; height: 74px; justify-self: end; }
+    .hero-art .moon-only { display: none; }
+    :root[data-theme="dark"] .hero-art .sun-only { display: none; }
+    :root[data-theme="dark"] .hero-art .moon-only { display: inline; }
+
+    .weather-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-top: 12px;
+      padding-top: 11px;
+      border-top: 1px solid var(--line);
+    }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      border-radius: 11px;
+      background: var(--surface-soft);
+      border: 1px solid var(--line);
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+    }
+
+    .tabs {
+      display: flex;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 15px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      margin-bottom: 12px;
+    }
+    .tabs button {
+      flex: 1;
+      border: 0;
+      border-radius: 11px;
+      padding: 7px 6px;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tabs button.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      padding: 16px;
+      margin-bottom: 12px;
+      box-shadow: var(--shadow);
+    }
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 10px;
+    }
+    .card-head h2 { margin: 0; font-family: var(--serif); font-size: 16.5px; }
+    .card-head span { font-size: 12px; color: var(--muted); }
+
+    .item-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 14px;
+      background: var(--surface-tint);
+      border: 1px solid var(--line);
+      margin-bottom: 8px;
+      position: relative;
+      overflow: hidden;
+    }
+    .item-row:last-child { margin-bottom: 0; }
+    .item-row.complete { background: var(--ok-soft); border-color: var(--ok-line); }
+    .item-title { font-size: 14.5px; font-weight: 600; }
+    .item-row.complete .item-title { color: var(--ok); }
+    .item-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .progress-bar {
+      position: absolute;
+      left: 0;
+      bottom: 0;
+      height: 3px;
+      background: linear-gradient(90deg, var(--accent), var(--ok));
+      transition: width 0.25s;
+    }
+
+    .counter { display: flex; align-items: center; gap: 6px; }
+    .count { min-width: 34px; text-align: center; font-size: 13px; font-weight: 600; color: var(--ink-secondary); }
+    .round {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 1.5px solid var(--line-strong);
+      background: var(--surface-solid);
+      color: var(--accent);
+      font: inherit;
+      font-size: 16px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .round.done { background: var(--ok); border-color: var(--ok); color: #fff; }
+    .round:disabled { opacity: 0.35; cursor: default; }
+
+    .quick-add {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .quick-add input {
+      flex: 1;
+      min-width: 0;
+      height: 38px;
+      padding: 0 12px;
+      border-radius: 12px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface-solid);
+      color: var(--ink);
+      font: inherit;
+      font-size: 14px;
+      outline: none;
+    }
+    .quick-add button,
+    .btn-soft {
+      height: 38px;
+      padding: 0 14px;
+      border-radius: 12px;
+      border: 0;
+      background: var(--btn-bg);
+      color: #fff;
+      font: inherit;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-soft {
+      height: 32px;
+      padding: 0 11px;
+      background: var(--surface-soft);
+      color: var(--ink-secondary);
+      border: 1px solid var(--line);
+      font-size: 12.5px;
+    }
+
+    .diary-nav {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .diary-nav select {
+      flex: 1;
+      height: 34px;
+      padding: 0 10px;
+      border-radius: 10px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface-solid);
+      color: var(--ink);
+      font: inherit;
+      font-size: 13.5px;
+    }
+    .diary-body {
+      white-space: pre-wrap;
+      font-size: 14.5px;
+      line-height: 1.7;
+      color: var(--ink);
+    }
+
+    .doc-item {
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 11px 12px;
+      border-radius: 13px;
+      border: 1px solid var(--line);
+      background: var(--surface-tint);
+      color: var(--ink);
+      font: inherit;
+      font-size: 14px;
+      text-align: left;
+      margin-bottom: 8px;
+      cursor: pointer;
+    }
+    .empty { font-size: 13px; color: var(--muted); padding: 8px 2px; }
+    .footer-tip {
+      text-align: center;
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 10px;
+    }
+  </style>
+</head>
+<body>
+  <section class="hero">
+    <div class="hero-top">
+      <div>
+        <div class="badge" id="hero-badge">Mochi 的小屋</div>
+        <div class="hero-date" id="hero-date">读取中……</div>
+        <div class="hero-sub" id="hero-sub">慢慢来，今天也照顾好自己。</div>
+      </div>
+      <svg class="hero-art" viewBox="0 0 120 96" fill="none" aria-hidden="true">
+        <g class="sun-only">
+          <circle cx="96" cy="22" r="9" fill="#f6c78d" opacity="0.88"/>
+          <circle cx="96" cy="22" r="14" stroke="#f6c78d" stroke-width="1.5" stroke-dasharray="3 4" opacity="0.55"/>
+        </g>
+        <g class="moon-only">
+          <path d="M101 16a9 9 0 1 1-9 14 7 7 0 0 0 9-14Z" fill="#d8dcff" opacity="0.9"/>
+          <circle cx="84" cy="18" r="1.4" fill="#d8dcff"/>
+        </g>
+        <path d="M22 72h20l-2.8 13H24.8L22 72Z" fill="#d99a86"/>
+        <rect x="20" y="68" width="24" height="5" rx="2.5" fill="#c98672"/>
+        <path d="M32 68V52" stroke="#539e80" stroke-width="2.4" stroke-linecap="round"/>
+        <path d="M32 58c-8-1-12-7-10-12 6 0 11 5 10 12Z" fill="#6ab896"/>
+        <path d="M32 54c7-2 11-7 10-12-6 1-10 5-10 12Z" fill="#539e80"/>
+        <ellipse cx="76" cy="84" rx="23" ry="5" fill="#5c65bc" opacity="0.14"/>
+        <path d="M52 67c0-15 10.5-25 24-25s24 10 24 25c0 11-7.5 16-24 16s-24-5-24-16Z" fill="#ffffff" stroke="#5c65bc" stroke-width="2.2"/>
+        <ellipse cx="64" cy="65" rx="3.4" ry="2.1" fill="#f0a6be" opacity="0.72"/>
+        <ellipse cx="88" cy="65" rx="3.4" ry="2.1" fill="#f0a6be" opacity="0.72"/>
+        <circle cx="68.5" cy="60.5" r="2.2" fill="#34374f"/>
+        <circle cx="83.5" cy="60.5" r="2.2" fill="#34374f"/>
+        <path d="M73 64.5c1.5 1.8 4.5 1.8 6 0" stroke="#34374f" stroke-width="1.8" stroke-linecap="round"/>
+        <path d="M74 42c1-5 5-8 8-7-1 4-4 7-8 7Z" fill="#8f99f4"/>
+      </svg>
+    </div>
+    <div class="weather-strip" id="weather-strip" hidden></div>
+  </section>
+
+  <div class="tabs" id="room-tabs">
+    <button type="button" class="active" data-tab="today">今日</button>
+    <button type="button" data-tab="reminders">提醒</button>
+    <button type="button" data-tab="diary">日记</button>
+    <button type="button" data-tab="desk">书桌</button>
+  </div>
+
+  <div id="pane-today"></div>
+  <div id="pane-reminders" hidden></div>
+  <div id="pane-diary" hidden></div>
+  <div id="pane-desk" hidden></div>
+
+  <div class="footer-tip" id="footer-tip">官方默认小屋 · 你可以在聊天里让 Mochi 亲自设计这页</div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const CFG = window.MOCHI_ROOM || {
+        apiBase: "../api/room",
+        appName: "Mochi",
+        headerName: "X-Mochi-Web",
+        headerValue: "1",
+      };
+      const HEADERS = { [CFG.headerName || "X-Mochi-Web"]: CFG.headerValue || "1" };
+
+      const state = {
+        tab: "today",
+        overview: null,
+        diaryEntries: [],
+        diaryIndex: 0,
+        docs: [],
+        readingDoc: null,
+      };
+
+      const qs = id => document.getElementById(id);
+      const esc = v =>
+        String(v ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+
+      function toast(msg) {
+        try {
+          window.parent.postMessage({ type: "mochi:toast", message: msg }, window.location.origin);
+        } catch (_) {}
+      }
+
+      function applyTheme(theme) {
+        document.documentElement.setAttribute("data-theme", theme === "dark" ? "dark" : "light");
+      }
+
+      if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+        applyTheme("dark");
+      }
+      window.addEventListener("message", ev => {
+        if (ev.origin !== window.location.origin || !ev.data) return;
+        if (ev.data.type === "mochi:theme") applyTheme(ev.data.theme);
+      });
+      try {
+        window.parent.postMessage({ type: "mochi:room_ready" }, window.location.origin);
+      } catch (_) {}
+
+      async function api(path, opts = {}) {
+        const headers = { ...HEADERS, ...(opts.headers || {}) };
+        let body = opts.body;
+        if (body !== undefined && typeof body !== "string") {
+          headers["Content-Type"] = "application/json";
+          body = JSON.stringify(body);
+        }
+        const resp = await fetch(`${CFG.apiBase}/${path}`, {
+          method: opts.method || "GET",
+          credentials: "same-origin",
+          headers,
+          body,
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || `请求失败 (${resp.status})`);
+        return data;
+      }
+
+      function formatDateCN(isoDate) {
+        const parts = String(isoDate || "").split("-").map(Number);
+        if (parts.length !== 3) return isoDate || "";
+        const d = new Date(parts[0], parts[1] - 1, parts[2]);
+        const days = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+        return `${parts[1]}月${parts[2]}日 · ${days[d.getDay()]}`;
+      }
+
+      function renderToday() {
+        const ov = state.overview;
+        const pane = qs("pane-today");
+        if (!ov || !pane) return;
+
+        qs("hero-badge").textContent = `${CFG.appName || "Mochi"} 的小屋`;
+        qs("hero-date").textContent = formatDateCN(ov.date);
+        const hDone = (ov.habits || []).filter(h => h.done >= h.target).length;
+        const hTotal = (ov.habits || []).length;
+        const tCount = (ov.todos || []).length;
+        const parts = [];
+        if (hTotal) parts.push(`习惯已完成 ${hDone}/${hTotal}`);
+        if (tCount) parts.push(`还有 ${tCount} 条待办`);
+        qs("hero-sub").textContent = parts.length ? parts.join(" · ") : "今天轻轻松松，按自己的节奏来就好。";
+
+        const skills = new Set(ov.enabled_skills || []);
+        let html = "";
+
+        if (skills.has("habit")) {
+          const rows = (ov.habits || []).map(h => {
+            const pct = Math.min(100, Math.round((h.done / Math.max(1, h.target)) * 100));
+            const complete = h.done >= h.target;
+            return `
+              <div class="item-row ${complete ? "complete" : ""}">
+                <div>
+                  <div class="item-title">${esc(h.name)}${h.paused ? " (暂停)" : ""}</div>
+                  <div class="item-meta">${esc(h.schedule)}${h.context ? " · " + esc(h.context) : ""}</div>
+                </div>
+                <div class="counter">
+                  <button type="button" class="round" data-habit-undo="${h.id}" data-period="${esc(h.period)}" ${h.done <= 0 || h.paused ? "disabled" : ""}>−</button>
+                  <span class="count">${h.done}/${h.target}</span>
+                  <button type="button" class="round ${complete ? "done" : ""}" data-habit-add="${h.id}" data-period="${esc(h.period)}" ${h.paused ? "disabled" : ""}>+</button>
+                </div>
+                <div class="progress-bar" style="width:${pct}%"></div>
+              </div>
+            `;
+          }).join("");
+          html += `
+            <div class="card">
+              <div class="card-head"><h2>今日习惯</h2><span>${hDone}/${hTotal}</span></div>
+              ${rows || '<div class="empty">还没有建立习惯，可以在聊天里让 Mochi 帮你记下想坚持的小事。</div>'}
+            </div>
+          `;
+        }
+
+        if (skills.has("todo")) {
+          const rows = (ov.todos || []).map(t => `
+            <div class="item-row">
+              <div>
+                <div class="item-title">${esc(t.task)}</div>
+                ${t.nudge_date ? `<div class="item-meta">关注日期：${esc(t.nudge_date)}</div>` : ""}
+              </div>
+              <button type="button" class="round" data-todo-done="${t.id}" title="标记完成">✓</button>
+            </div>
+          `).join("");
+          html += `
+            <div class="card">
+              <div class="card-head"><h2>待办清单</h2><span>${tCount} 项</span></div>
+              ${rows || '<div class="empty">清单空空的，真轻松～</div>'}
+              <form class="quick-add" id="todo-add-form">
+                <input type="text" id="todo-new-input" placeholder="顺手记一条待办……" maxlength="200">
+                <button type="submit">添加</button>
+              </form>
+            </div>
+          `;
+        }
+
+        if (!html) {
+          html = '<div class="card"><div class="empty">在设置中开启习惯、待办或日记技能后，这里会自动展示你的日常节奏。</div></div>';
+        }
+        pane.innerHTML = html;
+
+        pane.querySelectorAll("[data-habit-add]").forEach(btn => {
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            try {
+              state.overview = await api(`habits/${btn.dataset.habitAdd}/progress`, {
+                method: "POST",
+                body: { date: ov.date, period: btn.dataset.period },
+              });
+              renderToday();
+            } catch (err) {
+              toast(err.message);
+              btn.disabled = false;
+            }
+          });
+        });
+        pane.querySelectorAll("[data-habit-undo]").forEach(btn => {
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            try {
+              state.overview = await api(`habits/${btn.dataset.habitUndo}/undo`, {
+                method: "POST",
+                body: { date: ov.date, period: btn.dataset.period },
+              });
+              renderToday();
+            } catch (err) {
+              toast(err.message);
+              btn.disabled = false;
+            }
+          });
+        });
+        pane.querySelectorAll("[data-todo-done]").forEach(btn => {
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            try {
+              state.overview = await api(`todos/${btn.dataset.todoDone}`, {
+                method: "PUT",
+                body: { done: true },
+              });
+              renderToday();
+              toast("已完成一条待办 ✓");
+            } catch (err) {
+              toast(err.message);
+              btn.disabled = false;
+            }
+          });
+        });
+        qs("todo-add-form")?.addEventListener("submit", async e => {
+          e.preventDefault();
+          const input = qs("todo-new-input");
+          const task = (input.value || "").trim();
+          if (!task) return;
+          try {
+            state.overview = await api("todos", { method: "POST", body: { task } });
+            renderToday();
+          } catch (err) {
+            toast(err.message);
+          }
+        });
+      }
+
+      function renderReminders() {
+        const ov = state.overview;
+        const pane = qs("pane-reminders");
+        if (!ov || !pane) return;
+        const list = ov.reminders || [];
+        const rows = list.map(r => {
+          const d = new Date(r.at);
+          const timeStr = Number.isNaN(d.getTime())
+            ? r.at
+            : `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+          const tag = r.kind === "self" ? "Mochi 自提醒" : "定时提醒";
+          return `
+            <div class="item-row">
+              <div>
+                <div class="item-title">${esc(r.text)}</div>
+                <div class="item-meta">${esc(timeStr)} · ${tag}${r.recurrence ? " · " + esc(r.recurrence) : ""}</div>
+              </div>
+            </div>
+          `;
+        }).join("");
+        pane.innerHTML = `
+          <div class="card">
+            <div class="card-head"><h2>接下来的提醒</h2><span>${list.length} 条</span></div>
+            ${rows || '<div class="empty">暂时没有待触发的提醒。</div>'}
+          </div>
+        `;
+      }
+
+      function renderDiary() {
+        const pane = qs("pane-diary");
+        if (!pane) return;
+        if (!state.diaryEntries.length) {
+          pane.innerHTML = '<div class="card"><div class="empty">最近还没有日记记录。</div></div>';
+          return;
+        }
+        const entry = state.diaryEntries[state.diaryIndex] || state.diaryEntries[0];
+        const options = state.diaryEntries
+          .map((e, i) => `<option value="${i}" ${i === state.diaryIndex ? "selected" : ""}>${esc(formatDateCN(e.date))} (${esc(e.date)})</option>`)
+          .join("");
+        pane.innerHTML = `
+          <div class="card">
+            <div class="diary-nav">
+              <button type="button" class="btn-soft" id="diary-prev" ${state.diaryIndex >= state.diaryEntries.length - 1 ? "disabled" : ""}>← 更早</button>
+              <select id="diary-select">${options}</select>
+              <button type="button" class="btn-soft" id="diary-next" ${state.diaryIndex <= 0 ? "disabled" : ""}>更新 →</button>
+            </div>
+            <div class="diary-body">${esc(entry.content)}</div>
+          </div>
+        `;
+        qs("diary-select")?.addEventListener("change", e => {
+          state.diaryIndex = Number(e.target.value);
+          renderDiary();
+        });
+        qs("diary-prev")?.addEventListener("click", () => {
+          if (state.diaryIndex < state.diaryEntries.length - 1) {
+            state.diaryIndex++;
+            renderDiary();
+          }
+        });
+        qs("diary-next")?.addEventListener("click", () => {
+          if (state.diaryIndex > 0) {
+            state.diaryIndex--;
+            renderDiary();
+          }
+        });
+      }
+
+      function renderDesk() {
+        const pane = qs("pane-desk");
+        if (!pane) return;
+        if (state.readingDoc) {
+          pane.innerHTML = `
+            <div class="card">
+              <div class="card-head">
+                <h2>${esc(state.readingDoc.path)}</h2>
+                <button type="button" class="btn-soft" id="doc-back">← 返回</button>
+              </div>
+              <div class="diary-body">${esc(state.readingDoc.content)}</div>
+            </div>
+          `;
+          qs("doc-back")?.addEventListener("click", () => {
+            state.readingDoc = null;
+            renderDesk();
+          });
+          return;
+        }
+        const rows = (state.docs || []).map(f => `
+          <button type="button" class="doc-item" data-doc-path="${esc(f.path)}">
+            <span>📄 ${esc(f.path)}</span>
+            <span style="font-size:12px;color:var(--muted)">${Math.max(1, Math.round((f.bytes || 0) / 1024))} KB</span>
+          </button>
+        `).join("");
+        pane.innerHTML = `
+          <div class="card">
+            <div class="card-head"><h2>Mochi 的书桌</h2><span>${state.docs.length} 份</span></div>
+            ${rows || '<div class="empty">书桌上还没有存放文档。</div>'}
+          </div>
+        `;
+        pane.querySelectorAll("[data-doc-path]").forEach(btn => {
+          btn.addEventListener("click", async () => {
+            try {
+              state.readingDoc = await api(`documents/read?path=${encodeURIComponent(btn.dataset.docPath)}`);
+              renderDesk();
+            } catch (err) {
+              toast(err.message);
+            }
+          });
+        });
+      }
+
+      async function loadWeather() {
+        const strip = qs("weather-strip");
+        if (!strip) return;
+        try {
+          const res = await api("weather");
+          if (res.data) {
+            const w = res.data;
+            const chips = [];
+            if (w.city) chips.push(`📍 ${esc(w.city)}`);
+            if (w.condition || w.temp_c !== undefined) {
+              chips.push(`🌤 ${esc(w.condition || "")} ${w.temp_c !== undefined ? esc(w.temp_c) + "°C" : ""}`.trim());
+            }
+            if (w.high_c !== undefined && w.low_c !== undefined) {
+              chips.push(`${esc(w.low_c)}° ~ ${esc(w.high_c)}°`);
+            }
+            if (chips.length) {
+              strip.innerHTML = chips.map(c => `<span class="chip">${c}</span>`).join("");
+              strip.hidden = false;
+            }
+          }
+        } catch (_) {}
+      }
+
+      async function switchTab(tab) {
+        state.tab = tab;
+        document.querySelectorAll("#room-tabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+        ["today", "reminders", "diary", "desk"].forEach(k => {
+          qs(`pane-${k}`).hidden = k !== tab;
+        });
+        if (tab === "diary" && !state.diaryEntries.length) {
+          try {
+            const res = await api("diary");
+            state.diaryEntries = res.entries || [];
+          } catch (_) {}
+          renderDiary();
+        } else if (tab === "desk" && !state.docs.length) {
+          try {
+            const res = await api("documents");
+            state.docs = res.files || [];
+          } catch (_) {}
+          renderDesk();
+        } else if (tab === "reminders") {
+          renderReminders();
+        }
+      }
+
+      document.querySelectorAll("#room-tabs button").forEach(btn => {
+        btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+      });
+
+      api("overview")
+        .then(ov => {
+          state.overview = ov;
+          renderToday();
+          renderReminders();
+          loadWeather();
+        })
+        .catch(err => {
+          qs("pane-today").innerHTML = `<div class="card"><div class="empty">读取失败：${esc(err.message)}</div></div>`;
+        });
+    })();
+  </script>
+</body>
+</html>

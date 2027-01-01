@@ -5,15 +5,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from mochi import mochi_files_store as documents
+from mochi import room_store
 from mochi.extensions import store
 
-MAX_READ_CHARS = min(documents.MAX_READ_CHARS, store.MAX_READ_CHARS)
+MAX_READ_CHARS = min(documents.MAX_READ_CHARS, store.MAX_READ_CHARS, room_store.MAX_READ_CHARS)
 MAX_READ_FILES = store.MAX_READ_FILES
 
 
 def file_scope_available(kind: str, *, write: bool = False) -> bool:
     from mochi.tool_policy import filter_tools
 
+    if kind == "room":
+        return bool(filter_tools([{"function": {"name": "edit_workspace" if write else "browse_workspace"}}]))
     legacy = {
         "documents": ("browse_mochi_files", "save_mochi_file"),
         "extensions": ("inspect_extension", "write_extension"),
@@ -76,8 +79,17 @@ def address(path: str) -> Address:
         if relative:
             documents._validate_components(relative, require_markdown=False)
         return Address(path, "documents", relative=relative)
+    if parts[0] == "room":
+        if len(parts) == 1:
+            return Address(path, "room")
+        if parts[1] not in {"default", "draft", "current", "previous"}:
+            raise documents.InvalidPathError("Only default, draft, current, and previous room areas are accessible")
+        relative = "/".join(parts[2:])
+        if relative:
+            room_store._relative(relative)
+        return Address(path, "room", area=parts[1], relative=relative)
     if parts[0] != "extensions":
-        raise documents.InvalidPathError("Only documents and extensions are workspace areas")
+        raise documents.InvalidPathError("Only documents, extensions, and room are workspace areas")
     if len(parts) == 1:
         return Address(path, "extensions")
     store.validate_id(parts[1])
@@ -159,25 +171,41 @@ def list_workspace(path: str | None = None, *, offset: int = 0, limit: int = 100
         entries = packages[offset:offset + limit]
         end = offset + len(entries)
         enabled = development_enabled()
+        room_enabled = room_store.room_edit_enabled()
         areas = []
-        for kind in ("documents", "extensions"):
+        for kind in ("documents", "extensions", "room"):
             available = file_scope_available(kind)
+            write_ok = (
+                file_scope_available(kind, write=True)
+                and (
+                    kind == "documents"
+                    or (kind == "extensions" and enabled)
+                    or (kind == "room" and room_enabled)
+                )
+            )
             areas.append({
-                "path": kind, "kind": "documents" if kind == "documents" else "source",
+                "path": kind,
+                "kind": "documents" if kind == "documents" else ("room" if kind == "room" else "source"),
                 "available": available,
-                "write_available": file_scope_available(kind, write=True) and (kind == "documents" or enabled),
+                "write_available": write_ok,
                 **({"reason": "tool_denied"} if not available else {}),
             })
         return {
             "action": "list", "scope": path, "development_enabled": enabled,
+            "room": room_store.status(),
             "areas": areas, "packages_available": source_available,
             "packages": entries, "offset": offset, "count": len(entries), "total": len(packages),
             "complete": end >= len(packages), "truncated": end < len(packages),
             "next_offset": end if end < len(packages) else None,
         }
+    if target.kind == "room" and not target.area:
+        return {"action": "list", "scope": path, "room": room_store.status()}
     if target.kind == "documents":
         payload = documents.list_files(path=target.relative or None, offset=offset, limit=limit)
         prefix, area = "documents", "documents"
+    elif target.kind == "room":
+        payload = room_store.list_files(area=target.area, path=target.relative or None, offset=offset, limit=limit)
+        prefix, area = f"room/{target.area}", target.area
     else:
         payload = store.list_files(
             target.name, area=target.area, path=target.relative or None, offset=offset, limit=limit,
@@ -193,6 +221,11 @@ def search_workspace(path: str, query: str, *, offset: int = 0, limit: int = 20)
     if target.kind == "documents":
         payload = documents.search_files(query, path=target.relative or None, offset=offset, limit=limit)
         prefix, area = "documents", "documents"
+    elif target.kind == "room":
+        if not target.area:
+            raise documents.InvalidPathError("Room search requires an explicit default/draft/current/previous area")
+        payload = room_store.search_files(query, area=target.area, path=target.relative or None, offset=offset, limit=limit)
+        prefix, area = f"room/{target.area}", target.area
     else:
         if not target.area:
             raise documents.InvalidPathError("Source search requires an explicit draft/current/previous area")
@@ -225,6 +258,8 @@ def read_workspace(paths: list[str], *, offset: int = 0, limit: int = MAX_READ_C
         if target.kind == "documents":
             item = documents.read_file(target.relative, offset=offset, limit=budget)
             item["truncated"] = not item["complete"]
+        elif target.kind == "room":
+            item = room_store.read_file(target.relative, area=target.area, offset=offset, limit=budget)
         else:
             item = store.read_files(
                 target.name, [target.relative], area=target.area, offset=offset, limit=budget,
@@ -253,6 +288,48 @@ def edit_workspace(action: str, path: str, args: dict) -> dict:
             operation = documents.create_file if action == "create" else documents.append_file
             payload = operation(target.relative, args["content"])
         return {**payload, "path": path, "source_area": "documents", "state_changed": True}
+    if target.kind == "room":
+        if target.area != "draft":
+            raise documents.InvalidPathError("Only room/draft files can be changed")
+        room_store.require_room_edit()
+        if not target.relative:
+            if action != "create" or "content" in args:
+                raise documents.InvalidArgumentsError("room/draft create accepts files; other operations require a file path")
+            files = args.get("files", [])
+            if not isinstance(files, list) or not files or len(files) > room_store.MAX_ROOM_FILES:
+                raise documents.InvalidArgumentsError(f"files must be a nonempty array of at most {room_store.MAX_ROOM_FILES} objects")
+            supplied = {}
+            seen = set()
+            for entry in files:
+                if not isinstance(entry, dict) or set(entry) != {"path", "content"}:
+                    raise documents.InvalidArgumentsError("Each file must contain only path and content")
+                source = address(f"room/draft/{entry['path']}") if isinstance(entry["path"], str) else None
+                if source is None or not source.relative or not isinstance(entry["content"], str):
+                    raise documents.InvalidArgumentsError("Each file path and content must be strings")
+                key = source.relative.casefold()
+                if key in seen:
+                    raise documents.InvalidArgumentsError("Each file path must be unique")
+                seen.add(key)
+                supplied[source.relative] = entry["content"]
+            payload = room_store.scaffold_draft(supplied)
+            payload["created_paths"] = [f"room/draft/{item}" for item in payload["created_paths"]]
+        else:
+            if "files" in args:
+                raise documents.InvalidArgumentsError("files is only accepted for room/draft root create")
+            operations = {
+                "create": room_store.create_file,
+                "append": room_store.append_file,
+                "replace": room_store.write_file,
+            }
+            if action in operations:
+                payload = operations[action](target.relative, args["content"])
+            elif action == "edit":
+                payload = room_store.edit_file(target.relative, args["old_text"], args["new_text"])
+            elif action == "remove":
+                payload = room_store.remove_file(target.relative)
+            else:
+                raise documents.InvalidArgumentsError("Unsupported room operation")
+        return {**payload, "action": action, "path": path, "source_area": "draft", "draft_path": "room/draft"}
     if target.area != "draft":
         raise documents.InvalidPathError("Only draft source can be changed")
     require_development()

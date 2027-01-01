@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#f4f5fb" id="meta-theme-color">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="__APP_NAME__">
+  <link rel="manifest" href="__BASE_PATH__/manifest.webmanifest">
+  <link rel="apple-touch-icon" sizes="192x192" href="__BASE_PATH__/assets/icon-192.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="__BASE_PATH__/assets/icon-192.png">
+  <link rel="stylesheet" href="__BASE_PATH__/assets/app.css">
+  <title>__APP_NAME__</title>
+  <script>window.__MOCHI_WEB_BOOT__ = __MOCHI_WEB_BOOT__;</script>
+</head>
+<body class="chat-mode">
+  <!-- Login gate -->
+  <div class="auth-gate" id="auth-gate" hidden>
+    <div class="auth-card">
+      <div class="auth-logo" aria-hidden="true">
+        <img src="__BASE_PATH__/assets/icon-192.png" alt="">
+      </div>
+      <h1 class="auth-title" id="auth-title">__APP_NAME__</h1>
+      <p class="auth-sub" id="auth-sub">输入密码进入你的陪伴空间</p>
+
+      <form id="auth-form" class="auth-form" autocomplete="off">
+        <div id="auth-pin-wrap" hidden>
+          <input
+            type="password"
+            id="auth-pin-input"
+            class="auth-pin-input"
+            inputmode="numeric"
+            pattern="[0-9]*"
+            maxlength="8"
+            placeholder="••••"
+            aria-label="进入码"
+          >
+        </div>
+        <div id="auth-pw-wrap" hidden>
+          <input
+            type="password"
+            id="auth-pw-input"
+            class="auth-pw-input"
+            placeholder="请输入访问密码"
+            aria-label="访问密码"
+          >
+        </div>
+        <button type="submit" class="btn-primary auth-submit" id="auth-submit">进入</button>
+      </form>
+      <div class="auth-error" id="auth-error" role="alert"></div>
+    </div>
+  </div>
+
+  <!-- Main Shell -->
+  <div class="app" id="app-shell" hidden>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <h1 id="brand-name">__APP_NAME__</h1>
+      </div>
+      <div class="top-tools">
+        <button type="button" class="icon-pill" id="room-refresh-btn" hidden title="刷新小屋">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>
+          </svg>
+          <span>刷新</span>
+        </button>
+        <button type="button" class="icon-pill" id="theme-toggle" title="切换外观主题">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+          <span id="theme-label">自动</span>
+        </button>
+      </div>
+    </header>
+
+    <main>
+      <!-- Tab 1: Chat (Framework-owned) -->
+      <section class="page active" id="page-chat">
+        <div class="chat-head">
+          <button type="button" class="chat-conn" id="chat-conn" data-state="connecting" aria-label="连接状态，点击重连">
+            <span class="chat-conn-dot" aria-hidden="true"></span>
+            <span id="chat-conn-label">连接中…</span>
+          </button>
+          <div class="chat-head-actions">
+            <button type="button" class="chat-mini-btn" id="chat-push-btn" hidden>推送</button>
+            <button type="button" class="chat-mini-btn" id="chat-reload">同步</button>
+          </div>
+        </div>
+
+        <div class="chat-timeline" id="chat-timeline" aria-live="polite">
+          <div class="chat-empty">正在读取聊天记录……</div>
+        </div>
+
+        <button type="button" class="chat-scroll-btn" id="chat-scroll-btn" hidden>↓ 回到底部</button>
+
+        <div class="chat-composer-wrap">
+          <div class="chat-pending-attachments" id="chat-pending-attachments"></div>
+          <div class="chat-composer" id="chat-composer">
+            <input type="file" id="chat-photo-input" accept="image/*" hidden>
+            <input type="file" id="chat-file-input" accept=".pdf,.txt,.md,.csv,.json,.log,.py,.js,.html,.css" hidden>
+            <button type="button" class="chat-icon-btn" id="chat-photo-btn" aria-label="发送图片" title="发送图片">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="8.5" cy="10" r="1.5"/><path d="m21 15-4.5-4.5L9 18"/>
+              </svg>
+            </button>
+            <button type="button" class="chat-icon-btn" id="chat-file-btn" aria-label="发送文件" title="发送文件">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+              </svg>
+            </button>
+            <textarea class="chat-input" id="chat-input" rows="1" placeholder="说点什么……" aria-label="输入消息"></textarea>
+            <button type="button" class="chat-icon-btn chat-send-btn" id="chat-send-btn" aria-label="发送消息" title="发送" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 19V5M5 12l7-7 7 7"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 2: Mochi's Room (Default + Agent-owned via isolated same-origin iframe) -->
+      <section class="page" id="page-room">
+        <div class="room-frame-wrap">
+          <iframe
+            id="room-frame"
+            class="room-frame"
+            title="Mochi 的小屋"
+            sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+          ></iframe>
+        </div>
+      </section>
+
+      <!-- Tab 3: Settings (Framework-owned) -->
+      <section class="page" id="page-settings">
+        <div class="card">
+          <div class="section-head"><h2>外观</h2><span id="theme-desc">跟随系统</span></div>
+          <div class="segment" id="theme-segment">
+            <button type="button" data-set-theme="auto">跟随系统</button>
+            <button type="button" data-set-theme="light">晨光浅色</button>
+            <button type="button" data-set-theme="dark">星夜暗色</button>
+          </div>
+        </div>
+
+        <div class="card" id="push-settings-card">
+          <div class="section-head">
+            <h2>离线消息推送</h2>
+            <span class="status-pill" id="push-status-pill">检查中…</span>
+          </div>
+          <p class="card-meta" id="push-meta">锁屏或切出页面时，主动关心、提醒和回复会推到本机通知栏。</p>
+          <div class="btn-row">
+            <button type="button" class="btn-primary" id="push-toggle-btn" disabled>开启本机推送</button>
+            <button type="button" class="btn-ghost" id="push-test-btn" hidden>发测试推送 (4秒后)</button>
+          </div>
+        </div>
+
+        <div class="card" id="room-settings-card">
+          <div class="section-head">
+            <h2>Mochi 的小屋</h2>
+            <span class="status-pill" id="room-mode-pill">读取中…</span>
+          </div>
+          <p class="card-meta" id="room-meta-desc">中间页默认展示官方小屋，也可以让 Mochi 按你的习惯亲自设计和改写。</p>
+          <div class="toggle-row">
+            <div>
+              <strong>允许 Mochi 自主装修小屋</strong>
+              <small>关闭后 Mochi 仍可查看，但无法修改或发布小屋代码</small>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="toggle-room-edit">
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="btn-row" style="margin-top:12px">
+            <button type="button" class="btn-ghost" id="room-rollback-btn" hidden>回退上一版</button>
+            <button type="button" class="btn-ghost" id="room-reset-btn" hidden>恢复官方默认</button>
+          </div>
+        </div>
+
+        <div class="settings-group-label">陪伴与记忆</div>
+        <button type="button" class="settings-item" data-open-page="schedule">
+          <div>
+            <strong>作息与陪伴节奏</strong>
+            <small>设置休息时间、唤醒时段、时区和每日 Free Time 次数</small>
+          </div>
+          <span class="chevron">›</span>
+        </button>
+        <button type="button" class="settings-item" data-open-page="skills">
+          <div>
+            <strong>技能与能力开关</strong>
+            <small>管理习惯、待办、提醒、天气、饮食与个人扩展等模块</small>
+          </div>
+          <span class="chevron">›</span>
+        </button>
+        <button type="button" class="settings-item" data-open-page="core">
+          <div>
+            <strong>核心记忆 Core</strong>
+            <small>查看并安全编辑 Mochi 长期持有的核心记忆</small>
+          </div>
+          <span class="chevron">›</span>
+        </button>
+
+        <div id="admin-extras-group" hidden>
+          <div class="settings-group-label">高级管理</div>
+          <button type="button" class="settings-item" data-open-page="models">
+            <div>
+              <strong>模型分配</strong>
+              <small>切换 Main 与 Lite 使用的已注册模型</small>
+            </div>
+            <span class="chevron">›</span>
+          </button>
+          <button type="button" class="settings-item" data-open-page="usage">
+            <div>
+              <strong>Token 用量</strong>
+              <small>查看今日与本月的模型 Token 消耗概览</small>
+            </div>
+            <span class="chevron">›</span>
+          </button>
+        </div>
+
+        <div class="logout-wrap" id="logout-wrap" hidden>
+          <button type="button" class="btn-danger-ghost" id="logout-btn">退出登录</button>
+        </div>
+      </section>
+
+      <!-- Sub-page: Schedule -->
+      <section class="page" id="page-schedule">
+        <div class="subpage-head">
+          <button type="button" class="btn-ghost" data-open-page="settings">← 设置</button>
+          <h2>作息与陪伴节奏</h2>
+          <button type="button" class="btn-primary btn-sm" id="schedule-save">保存</button>
+        </div>
+        <div id="schedule-root" class="card">正在读取作息配置……</div>
+      </section>
+
+      <!-- Sub-page: Skills -->
+      <section class="page" id="page-skills">
+        <div class="subpage-head">
+          <button type="button" class="btn-ghost" data-open-page="settings">← 设置</button>
+          <h2>技能开关</h2>
+          <button type="button" class="btn-ghost" id="skills-reload">刷新</button>
+        </div>
+        <div id="skills-root" class="card">正在读取技能列表……</div>
+      </section>
+
+      <!-- Sub-page: Core -->
+      <section class="page" id="page-core">
+        <div class="subpage-head">
+          <button type="button" class="btn-ghost" data-open-page="settings">← 设置</button>
+          <h2>核心记忆 Core</h2>
+          <button type="button" class="btn-ghost" id="core-reload">重新读取</button>
+        </div>
+        <div class="card">
+          <div class="section-head">
+            <span id="core-count">读取中…</span>
+            <div class="segment" style="width:132px">
+              <button type="button" class="active" data-core-mode="edit">编辑</button>
+              <button type="button" data-core-mode="preview">预览</button>
+            </div>
+          </div>
+          <div class="token-bar"><div class="token-fill" id="core-token-fill"></div></div>
+          <div id="core-status" class="status-line" role="status"></div>
+          <textarea id="core-content" class="core-editor" spellcheck="false" disabled></textarea>
+          <div id="core-preview" class="md-prose" hidden></div>
+          <div class="btn-row" style="margin-top:12px">
+            <button type="button" class="btn-primary" id="core-save" disabled>保存 Core</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Sub-page: Models (optional admin extras) -->
+      <section class="page" id="page-models">
+        <div class="subpage-head">
+          <button type="button" class="btn-ghost" data-open-page="settings">← 设置</button>
+          <h2>模型分配</h2>
+          <button type="button" class="btn-ghost" id="models-reload">刷新</button>
+        </div>
+        <div id="models-root" class="card">正在读取模型配置……</div>
+      </section>
+
+      <!-- Sub-page: Usage (optional admin extras) -->
+      <section class="page" id="page-usage">
+        <div class="subpage-head">
+          <button type="button" class="btn-ghost" data-open-page="settings">← 设置</button>
+          <h2>Token 用量</h2>
+          <button type="button" class="btn-ghost" id="usage-reload">刷新</button>
+        </div>
+        <div id="usage-root" class="card">正在读取用量……</div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 3-Tab Bottom Navigation -->
+  <nav class="nav" id="bottom-nav" aria-label="主导航" hidden>
+    <button type="button" class="active" data-page="chat" aria-current="page">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 12a8.5 8.5 0 0 1-12.5 7.5L3 21l1.5-5.2A8.5 8.5 0 1 1 21 12Z"/>
+      </svg>
+      <span>聊天</span>
+    </button>
+    <button type="button" data-page="room">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/><path d="M9.5 21v-6a2.5 2.5 0 0 1 5 0v6"/>
+      </svg>
+      <span>小屋</span>
+    </button>
+    <button type="button" data-page="settings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+      </svg>
+      <span>设置</span>
+    </button>
+  </nav>
+
+  <!-- Image Lightbox -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-label="图片预览" hidden>
+    <button type="button" class="lightbox-close" id="lightbox-close" aria-label="关闭">×</button>
+    <img id="lightbox-img" alt="图片预览">
+  </div>
+
+  <!-- Toast -->
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="__BASE_PATH__/assets/app.js"></script>
+  <script src="__BASE_PATH__/assets/chat.js"></script>
+</body>
+</html>

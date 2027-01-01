@@ -2,7 +2,7 @@
 name: sticker
 description: "贴纸 — 发送语境贴纸"
 type: tool
-exclude_transports: [wechat]
+exclude_transports: [wechat, web]
 ---
 
 ## Tools

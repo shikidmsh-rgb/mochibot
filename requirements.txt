@@ -8,9 +8,10 @@ python-dotenv>=1.0.0
 httpx>=0.27.0
 tiktoken>=0.7.0
 
-# Admin Portal (web UI for setup & config)
+# Admin Portal & Built-in Companion Web PWA
 fastapi>=0.100.0
 uvicorn>=0.20.0
+websockets>=12.0
 python-multipart>=0.0.6
 
 # API key encryption at rest

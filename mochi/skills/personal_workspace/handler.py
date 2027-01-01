@@ -9,11 +9,13 @@ from pathlib import Path
 
 from mochi import mochi_files_store as documents
 from mochi import personal_workspace as workspace
+from mochi import room_store
 from mochi.extensions import loader, runner, store, template
 from mochi.skills.base import Skill, SkillContext, SkillResult
 
 _GUIDE = Path(__file__).resolve().parents[3] / "docs" / "extensions.md"
-_TOOLS = {"browse_workspace", "edit_workspace", "run_extension", "activate_extension"}
+_ROOM_GUIDE = Path(__file__).resolve().parents[3] / "docs" / "room.md"
+_TOOLS = {"browse_workspace", "edit_workspace", "publish_room", "run_extension", "activate_extension"}
 
 
 def _text(args: dict, key: str, *, empty: bool = False) -> str:
@@ -50,7 +52,8 @@ class PersonalWorkspaceSkill(Skill):
             parameters = definition["function"]["parameters"]
             parameters["additionalProperties"] = False
             props = parameters["properties"]
-            props["path"].update({"minLength": 1, "maxLength": 500})
+            if "path" in props:
+                props["path"].update({"minLength": 1, "maxLength": 500})
             if "offset" in props:
                 props["offset"]["minimum"] = 0
                 props["limit"].update({"minimum": 1, "maximum": workspace.MAX_READ_CHARS})
@@ -80,14 +83,18 @@ class PersonalWorkspaceSkill(Skill):
     def available_tools(self) -> list[dict]:
         tools = self.get_tools()
         development = workspace.development_enabled()
+        room_edit = room_store.room_edit_enabled()
         hidden = set()
         if not development:
             hidden.update({"run_extension", "activate_extension"})
-        if not any(workspace.file_scope_available(kind) for kind in ("documents", "extensions")):
+        if not (room_edit and workspace.file_scope_available("room", write=True)):
+            hidden.add("publish_room")
+        if not any(workspace.file_scope_available(kind) for kind in ("documents", "extensions", "room")):
             hidden.add("browse_workspace")
         if not (
             workspace.file_scope_available("documents", write=True)
             or (development and workspace.file_scope_available("extensions", write=True))
+            or (room_edit and workspace.file_scope_available("room", write=True))
         ):
             hidden.add("edit_workspace")
         return [
@@ -123,6 +130,15 @@ class PersonalWorkspaceSkill(Skill):
                 [args["path"]] if "path" in args else args["paths"],
                 offset=offset, limit=args.get("limit", workspace.MAX_READ_CHARS),
             )
+        if action == "guide" and args.get("path") in {"room", "room/draft", "room/default"}:
+            workspace.require_file_scope("room")
+            return {
+                "action": "guide",
+                "scope": "room",
+                "guide": _ROOM_GUIDE.read_text(encoding="utf-8"),
+                "draft_path": "room/draft",
+                "room": room_store.status(),
+            }
         target = workspace.draft_address(
             args.get("path", "extensions/local_example/draft") if action == "guide" else _text(args, "path"),
         )
@@ -160,6 +176,28 @@ class PersonalWorkspaceSkill(Skill):
             _text(args, "content", empty=True)
         return workspace.edit_workspace(action, path, args)
 
+    def _publish_room(self, args: dict) -> dict:
+        action = _text(args, "action")
+        allowed = {
+            "seed_draft": {"action", "source"},
+            "publish": {"action"},
+            "rollback": {"action"},
+            "reset_default": {"action"},
+        }
+        if action not in allowed:
+            raise documents.InvalidArgumentsError("action must be seed_draft, publish, rollback, or reset_default")
+        _only(args, allowed[action])
+        workspace.require_file_scope("room", write=True)
+        room_store.require_room_edit()
+        if action == "seed_draft":
+            source = _text(args, "source") if "source" in args else "auto"
+            return room_store.seed_draft(source=source)
+        if action == "publish":
+            return room_store.publish()
+        if action == "rollback":
+            return room_store.rollback()
+        return room_store.reset_to_default()
+
     async def execute(self, context: SkillContext) -> SkillResult:
         if context.actor != "main" or context.trigger != "tool_call":
             return _failure(store.ExtensionError("main_only", "Personal workspace is available only to Main tool calls."))
@@ -173,6 +211,8 @@ class PersonalWorkspaceSkill(Skill):
                 payload = await asyncio.to_thread(self._browse, args)
             elif tool == "edit_workspace":
                 payload = await asyncio.to_thread(self._edit, args)
+            elif tool == "publish_room":
+                payload = await asyncio.to_thread(self._publish_room, args)
             else:
                 _only(args, {"path", "script", "arguments"} if tool == "run_extension" else {"path"})
                 target = workspace.draft_address(_text(args, "path"))

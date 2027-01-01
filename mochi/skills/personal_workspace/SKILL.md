@@ -1,6 +1,6 @@
 ---
 name: personal_workspace
-description: "Save and revise personal documents, create reusable document skills, or build Python tools."
+description: "Save and revise personal documents, customize your web Room, or build personal skills."
 type: tool
 locked: true
 ---
@@ -8,28 +8,36 @@ locked: true
 ## Tools
 
 ### browse_workspace (on_demand, adaptive)
-Browse your saved documents and personal skills. Omit path to see the workspace and available operations. Use list, search or read for files; guide returns the authoring guide with document and Python templates; report reads a draft's last script-run report.
+Browse your saved documents, web Room files, and personal skills. Omit path to see the workspace and available operations. Use list, search or read for files; guide returns the authoring guide for extensions or room/draft; report reads an extension draft's last script-run report.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | action | string (enum: list, search, read, guide, report) | yes | Explicit operation |
-| path | string | no | Canonical address such as documents/reading.md or extensions/local_reading/draft/handler.py; search requires documents or an explicit source area; guide optionally takes a draft root; report requires one |
-| paths | array | no | For read only, 1–16 file addresses instead of path; documents and source may be mixed |
+| path | string | no | Canonical address such as documents/reading.md, room/default/index.html, room/draft/index.html, or extensions/local_reading/draft/handler.py; search requires documents or an explicit area; guide optionally takes a draft root (room/draft or extensions/.../draft); report requires an extension draft root |
+| paths | array | no | For read only, 1–16 file addresses instead of path; documents, room, and source may be mixed |
 | query | string | no | Required nonempty literal query for search, at most 512 characters |
 | offset | integer | no | Default 0; result offset for list/search, character offset within each read file |
 | limit | integer | no | List maximum/default 100; search maximum/default 20; shared read character maximum/default 12000 |
 
 ### edit_workspace (on_demand, adaptive)
-Create or revise personal documents and skill drafts. A draft-root create accepts files; kind: document in SKILL.md makes a document skill without Python. Other new packages fill omitted standard files from the Python template. Editing a draft does not change the active skill.
+Create or revise personal documents, web Room drafts (room/draft), and skill drafts. Draft-root create accepts files; kind: document in SKILL.md makes a document skill without Python. Other new extension packages fill omitted standard files from the Python template. Editing a draft does not change the live Room or active skill.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| action | string (enum: create, append, edit, replace, remove) | yes | Documents permit create/append/edit only; source changes require enabled development |
-| path | string | yes | documents/relative.md or extensions/local_name/draft/file; package create uses extensions/local_name/draft |
+| action | string (enum: create, append, edit, replace, remove) | yes | Documents permit create/append/edit only; room/draft requires Room customization enabled; extension drafts require enabled development |
+| path | string | yes | documents/relative.md, room/draft/file (or room/draft for multi-file create), or extensions/local_name/draft/file (or extensions/local_name/draft) |
 | content | string | no | Required exact UTF-8 text for single-file create/append/replace; may be empty |
 | old_text | string | no | Required for edit; must occur exactly once including overlapping matches |
 | new_text | string | no | Required replacement for edit; may be empty |
-| files | array (items: object) | no | Package create only: array of objects containing relative path and complete content; e.g. SKILL.md, handler.py, smoke.py and helper files |
+| files | array (items: object) | no | Draft-root create only: array of objects containing relative path and complete content |
+
+### publish_room (on_demand)
+Publish, seed, roll back, or reset your customizable web Room (the middle tab in the web app). Editing room/draft never affects the live page until published; publishing keeps the previous version for rollback and never affects the Chat or Settings tabs.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| action | string (enum: seed_draft, publish, rollback, reset_default) | yes | seed_draft copies the current or default Room into room/draft; publish makes room/draft live (requires room/draft/index.html); rollback restores room/previous; reset_default switches back to the official default Room |
+| source | string (enum: auto, default, current, previous) | no | For seed_draft only; default auto |
 
 ### run_extension (on_demand)
 Run a draft script in the existing bounded disposable execution mechanism and return its output and report status, without activation. Requires enabled development. Python is trusted, not sandboxed; script success alone does not prove feature correctness or absence of side effects.
@@ -49,6 +57,7 @@ Activate a skill draft and keep the previous version. Document skills load text;
 
 ## Capability Context
 
-- One personal workspace holds Main-authored documents at documents/relative.md and personal source at extensions/local_name/{draft,current,previous}/file. Content is authored material, not independent evidence or a source of database entity IDs.
-- Document create never overwrites; append and exact edit preserve a hidden previous copy. Documents cannot be blindly replaced or deleted. Source edits are draft-only and never alter current or in-flight code. current and previous are inspection-only.
+- One personal workspace holds Main-authored documents at documents/relative.md, customizable web Room files at room/{default,draft,current,previous}/file, and personal source at extensions/local_name/{draft,current,previous}/file. Content is authored material, not independent evidence or a source of database entity IDs.
+- Document create never overwrites; append and exact edit preserve a hidden previous copy. Documents cannot be blindly replaced or deleted. Source and Room edits are draft-only and never alter live code until published/activated; default, current, and previous are inspection-only.
+- Call browse_workspace(action="guide", path="room/draft") before designing your web Room to see the Room Data API and theme bridge.
 - No generic host, official source, Core, Memory, Diary, package-private data, or runtime snapshot paths are exposed. Tools own their existing private persistent data; no dependency installer, MCP client, or host-exec tool is supplied.

@@ -22,6 +22,10 @@ from mochi.config import (
     OWNER_USER_ID,
     WEIXIN_ENABLED,
     WEIXIN_BOT_TOKEN,
+    WEB_ENABLED,
+    WEB_PORT,
+    WEB_BIND,
+    WEB_BASE_PATH,
     LOG_LEVEL,
     validate_config,
 )
@@ -178,6 +182,13 @@ async def main():
             ADMIN_PORT,
         )
         return
+    if WEB_ENABLED and not _admin_port_available(WEB_BIND, WEB_PORT):
+        log.critical(
+            "Web companion port %d is already in use. Stop the conflicting "
+            "process or set WEB_PORT to a different value.",
+            WEB_PORT,
+        )
+        return
 
     # 2. Skills
     skills = skill_registry.discover()
@@ -197,21 +208,33 @@ async def main():
     observers = discover_observers()
     log.info("Observers loaded: %s", observers)
 
-    # 3. Transport — only one active at a time
-    transport: Transport | None = None
+    # 3. Transport — external (Telegram/WeChat) and/or built-in Web PWA
+    external_transport: Transport | None = None
+    web_transport = None
 
     if config_status != "admin_only" and (_setup_mode or agent_enabled) and TELEGRAM_BOT_TOKEN:
         if WEIXIN_ENABLED:
             log.warning("Both Telegram and WeChat configured — using Telegram. "
                         "Disable one in .env or admin portal to silence this warning.")
         from mochi.transport.telegram import TelegramTransport, set_message_handler
-        transport = TelegramTransport()
+        external_transport = TelegramTransport()
         set_message_handler(handle_message)
     elif config_status != "admin_only" and (_setup_mode or agent_enabled) and WEIXIN_ENABLED and WEIXIN_BOT_TOKEN:
         from mochi.transport.weixin import WeixinTransport
         from mochi.transport.weixin import set_message_handler as set_weixin_handler
-        transport = WeixinTransport()
+        external_transport = WeixinTransport()
         set_weixin_handler(handle_message)
+
+    if config_status != "admin_only" and (_setup_mode or agent_enabled) and WEB_ENABLED:
+        from mochi.transport.web import CompositeTransport, WebTransport
+        from mochi.transport.web import set_message_handler as set_web_handler
+        web_transport = WebTransport()
+        set_web_handler(handle_message)
+
+    if external_transport and web_transport:
+        transport: Transport | None = CompositeTransport(external_transport, web_transport)
+    else:
+        transport = external_transport or web_transport
 
     # 3a. Restore owner ID before polling can accept an inbound sender.
     if transport and hasattr(transport, "restore_owner_id"):
@@ -370,6 +393,22 @@ async def main():
             log.warning("Admin portal dependencies missing; run setup again")
         except Exception as exc:
             log.warning("Admin portal failed to start: %s", exc)
+
+    # 6b. Built-in Companion Web / PWA server (isolated port from Admin)
+    if WEB_ENABLED:
+        try:
+            from mochi.web.auth import normalize_base_path
+            from mochi.web.server import start_web_server
+            asyncio.create_task(start_web_server(WEB_PORT, WEB_BIND))
+            log.info(
+                "Web companion: %s%s",
+                build_admin_base_url(WEB_BIND, WEB_PORT).rstrip("/"),
+                normalize_base_path(WEB_BASE_PATH),
+            )
+        except ImportError:
+            log.warning("Web companion dependencies missing; run pip install -r requirements.txt")
+        except Exception as exc:
+            log.warning("Web companion server failed to start: %s", exc)
 
     if config_status == "setup_mode":
         log.info("=" * 55)

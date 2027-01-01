@@ -423,6 +423,34 @@ LOG_LEVEL = _env("LOG_LEVEL", "INFO")            # DEBUG, INFO, WARNING, ERROR, 
 
 
 # ═══════════════════════════════════════════════════════════════════════════
+# Built-in Companion Web / PWA Frontend
+# ═══════════════════════════════════════════════════════════════════════════
+
+WEB_ENABLED = _env_bool("WEB_ENABLED", False)
+WEB_PORT = _env_int("WEB_PORT", 8086)
+WEB_BIND = _env("WEB_BIND", "127.0.0.1")
+WEB_BASE_PATH = _env("WEB_BASE_PATH", "/app")
+WEB_PUBLIC_URL = _env("WEB_PUBLIC_URL", "").rstrip("/")
+WEB_APP_NAME = _env("WEB_APP_NAME", "Mochi")
+WEB_AUTH_SECRET = _env("WEB_AUTH_SECRET", "")
+WEB_PIN = _env("WEB_PIN", "")
+WEB_PASSWORD = _env("WEB_PASSWORD", "")
+WEB_PIN_SALT = _env("WEB_PIN_SALT", "")
+WEB_PIN_HASH = _env("WEB_PIN_HASH", "")
+WEB_ALLOW_LOOPBACK_NO_AUTH = _env_bool("WEB_ALLOW_LOOPBACK_NO_AUTH", True)
+WEB_SESSION_DAYS = _env_int("WEB_SESSION_DAYS", 365)
+WEB_LOGIN_TTL_SECONDS = _env_int("WEB_LOGIN_TTL_SECONDS", 600)
+WEB_AUTH_MAX_FAILURES = _env_int("WEB_AUTH_MAX_FAILURES", 5)
+WEB_AUTH_WINDOW_SECONDS = _env_int("WEB_AUTH_WINDOW_SECONDS", 900)
+WEB_AUTH_DAILY_FAILURES = _env_int("WEB_AUTH_DAILY_FAILURES", 20)
+WEB_SETTINGS_ADMIN_EXTRAS = _env_bool("WEB_SETTINGS_ADMIN_EXTRAS", False)
+WEB_DIARY_DAYS = _env_int("WEB_DIARY_DAYS", 30)
+WEB_WEATHER_TTL_SECONDS = _env_int("WEB_WEATHER_TTL_SECONDS", 3600)
+WEB_MEDIA_MAX_BYTES = _env_int("WEB_MEDIA_MAX_BYTES", 5 * 1024 * 1024)
+WEB_FILE_MAX_BYTES = _env_int("WEB_FILE_MAX_BYTES", 20 * 1024 * 1024)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
 # Startup Validation
 # ═══════════════════════════════════════════════════════════════════════════
 
@@ -459,7 +487,7 @@ def validate_config() -> str:
     except Exception:
         pass  # DB not initialized yet or admin_db unavailable
 
-    has_transport = bool(TELEGRAM_BOT_TOKEN) or WEIXIN_ENABLED
+    has_transport = bool(TELEGRAM_BOT_TOKEN) or WEIXIN_ENABLED or WEB_ENABLED
     mode = "ok"
 
     if has_transport and not has_required_models:
@@ -471,7 +499,7 @@ def validate_config() -> str:
     elif not has_transport:
         mode = "admin_only"
         _log.warning(
-            "[WARN] TELEGRAM_BOT_TOKEN / WEIXIN_ENABLED — "
+            "[WARN] TELEGRAM_BOT_TOKEN / WEIXIN_ENABLED / WEB_ENABLED — "
             "No transport configured — bot will not receive messages"
         )
 
