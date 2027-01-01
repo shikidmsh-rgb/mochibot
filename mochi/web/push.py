@@ -317,10 +317,17 @@ def _mark_delivery_result(endpoint: str, *, ok: bool, expired: bool = False) -> 
 
 
 def format_push_body(text: str) -> str:
-    clean = re.sub(r"\s+", " ", (text or "").replace("|||", " ")).strip()
-    if len(clean) > _MAX_PUSH_BODY_CHARS:
-        return clean[: _MAX_PUSH_BODY_CHARS - 1].rstrip() + "…"
-    return clean or "发来了一条新消息"
+    s = (text or "").replace("|||", " ").strip()
+    if not s:
+        return "发来了一条新消息"
+    s = re.sub(r"!\[[^\]]*\]\([^)]+\)", "[图片]", s)
+    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+    s = re.sub(r"```[\s\S]*?```", "[代码块]", s)
+    s = re.sub(r"[`*_~#>]+", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    if len(s) > _MAX_PUSH_BODY_CHARS:
+        return s[: _MAX_PUSH_BODY_CHARS - 1].rstrip() + "…"
+    return s or "发来了一条新消息"
 
 
 async def send_push_to_owner(
@@ -334,6 +341,8 @@ async def send_push_to_owner(
     endpoint_filter: str | None = None,
 ) -> dict[str, Any]:
     subs = list_subscriptions(user_id)
+    if not subs:
+        subs = list_subscriptions(None)
     if endpoint_filter:
         subs = [s for s in subs if s["endpoint"] == endpoint_filter.strip()]
     if not subs:
@@ -367,6 +376,14 @@ async def send_push_to_owner(
                 resp = await client.post(ep, content=encrypted, headers=headers)
                 if 200 <= resp.status_code < 300:
                     _mark_delivery_result(ep, ok=True)
+                    apns_id = resp.headers.get("apns-id") or ""
+                    log.info(
+                        "Web Push sent (host=%s status=%s urgency=%s%s)",
+                        urlparse(ep).netloc,
+                        resp.status_code,
+                        urgency,
+                        f" apns_id={apns_id}" if apns_id else "",
+                    )
                     return "sent"
                 if resp.status_code in {404, 410}:
                     _mark_delivery_result(ep, ok=False, expired=True)
