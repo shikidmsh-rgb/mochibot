@@ -681,16 +681,31 @@ def _fts_query_tokens(text: str) -> list[str]:
     ))
 
 
-def _fts_match_is_relevant(query_tokens: list[str], content: str) -> bool:
-    """Conservatively gate rows returned by broad OR-based FTS."""
-    if not query_tokens:
+def is_literal_memory_query(query: str) -> bool:
+    """A standalone identifier or symbol needs literal evidence, even with embeddings."""
+    text = query.strip()
+    if not text:
         return False
-    overlap = set(query_tokens) & set(_fts_tokenize(content).split())
-    if len(query_tokens) == 1:
-        return bool(overlap)
-    if len(overlap) >= 2:
+    if "_" in text and re.fullmatch(r"[\w.-]+", text):
         return True
-    return any(token.isascii() and len(token) >= 5 for token in overlap)
+    if text.isascii() and re.fullmatch(r"(?=.*[\d_%\\-])[\w.%\\-]+", text):
+        return True
+    return not _fts_query_tokens(text)
+
+
+def _memory_coverage(terms: set[str], content: str, conversational: bool) -> float:
+    """Require half the query. A long chat message can also cover a short fact."""
+    words = set(_fts_query_tokens(content))
+    hits = len(terms & words)
+    if not hits or (len(terms) > 1 and hits < 2):
+        return 0.0
+    size = min(len(terms), len(words)) if conversational else len(terms)
+    return hits / size if hits * 2 >= size else 0.0
+
+
+def _contains_pattern(text: str) -> str:
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
 
 
 def _cosine_similarity(a: bytes, b: bytes) -> float:
@@ -907,11 +922,10 @@ def search_conversation_messages(
     user_id: int, query: str, limit: int = 5,
     exclude_turn_id: str | None = None,
 ) -> list[dict]:
-    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     conditions = [
         "user_id = ?", "role IN ('user', 'assistant')", "content LIKE ? ESCAPE '\\'",
     ]
-    params: list = [user_id, f"%{escaped}%"]
+    params: list = [user_id, _contains_pattern(query)]
     if exclude_turn_id is not None:
         conditions.append("(turn_id IS NULL OR turn_id != ?)")
         params.append(exclude_turn_id)
@@ -2498,8 +2512,16 @@ def get_memory_evidence_dates(
 
 def recall_memory(user_id: int, query: str = "", limit: int = 20,
                   query_embedding: bytes | None = None,
-                  bump_access: bool = True) -> list[dict]:
+                  bump_access: bool = True, *, conversational: bool = False) -> list[dict]:
     """Recall by authoritative text signals with optional vector enhancement."""
+    if query and not query.strip():
+        return []
+    query = query.strip()
+    literal = is_literal_memory_query(query)
+    if literal:
+        query_embedding = None
+    query_tokens = [] if literal else _fts_query_tokens(query)
+    terms = set(query_tokens)
     conn = _connect()
     vec_ok = _load_vec_conn(conn) if query_embedding else False
     now = datetime.now(TZ)
@@ -2509,7 +2531,6 @@ def recall_memory(user_id: int, query: str = "", limit: int = 20,
     bm25_scores: dict[int, float] = {}
     like_ids: set[int] = set()
     fallback_ids: set[int] = set()
-    query_tokens = _fts_query_tokens(query)
 
     if vec_ok and query_embedding and VEC_SEARCH_NATIVE_ENABLED:
         try:
@@ -2534,12 +2555,12 @@ def recall_memory(user_id: int, query: str = "", limit: int = 20,
         ).fetchall()
         python_vector_ids.update(row["id"] for row in rows)
 
-    if _FTS_AVAILABLE and query:
+    if _FTS_AVAILABLE and query_tokens:
         try:
-            if query_tokens:
-                fts_query = " OR ".join(
-                    f'"{token}"' for token in query_tokens
-                )
+            # Prefer full keyword matches. Chat and context can be entire paragraphs.
+            operators = (" OR ",) if conversational or len(terms) == 1 else (" AND ", " OR ")
+            for operator in operators:
+                fts_query = operator.join(f'"{token}"' for token in query_tokens)
                 fts_limit = limit * RECALL_FTS_CANDIDATE_MULTIPLIER
                 fts_rows = conn.execute(
                     "SELECT fts.rowid AS id, fts.rank AS bm25_raw "
@@ -2551,6 +2572,8 @@ def recall_memory(user_id: int, query: str = "", limit: int = 20,
                 ).fetchall()
                 for r in fts_rows:
                     bm25_scores[r["id"]] = r["bm25_raw"]
+                if bm25_scores:
+                    break
         except Exception as e:
             logger.debug("FTS5 search failed: %s", e)
 
@@ -2560,16 +2583,14 @@ def recall_memory(user_id: int, query: str = "", limit: int = 20,
         | set(bm25_scores)
     )
 
-    if query:
+    if query and not bm25_scores:
         conditions = ["user_id = ?"]
         params: list = [user_id]
-        like_terms = query_tokens[:12] or [query.strip()]
-        like_terms = [term for term in like_terms if term]
-        if like_terms:
-            conditions.append(
-                "(" + " OR ".join("content LIKE ?" for _ in like_terms) + ")"
-            )
-            params.extend(f"%{term}%" for term in like_terms)
+        like_terms = query_tokens[:12] or [query]
+        conditions.append(
+            "(" + " OR ".join("content LIKE ? ESCAPE '\\'" for _ in like_terms) + ")"
+        )
+        params.extend(_contains_pattern(term) for term in like_terms)
         where = " AND ".join(conditions)
         params.append(RECALL_FALLBACK_LIMIT)
         fb_rows = conn.execute(
@@ -2615,8 +2636,14 @@ def recall_memory(user_id: int, query: str = "", limit: int = 20,
     scored: list[dict] = []
     half_life = RECALL_DECAY_HALF_LIFE_DAYS or 30.0
 
+    identifier = None
+    if literal and re.search(r"[a-zA-Z0-9]", query):
+        identifier = re.compile(rf"(?<![a-zA-Z0-9_]){re.escape(query)}(?![a-zA-Z0-9_])", re.I)
+
     for r in rows:
         rid = r["id"]
+        if identifier and not identifier.search(r["content"]):
+            continue
 
         try:
             updated = datetime.fromisoformat(r["updated_at"])
@@ -2637,18 +2664,11 @@ def recall_memory(user_id: int, query: str = "", limit: int = 20,
         elif has_vector:
             vec_sim = _cosine_similarity(query_embedding, r["embedding"])
 
-        bm25_norm = 0.0
-        if rid in bm25_scores:
-            bm25_norm = min(1.0, abs(bm25_scores[rid]) / 10.0)
-
-        fts_hit = (
-            rid in bm25_scores
-            and _fts_match_is_relevant(query_tokens, r["content"])
-        )
-        like_hit = rid in like_ids and (
-            not query_tokens
-            or _fts_match_is_relevant(query_tokens, r["content"])
-        )
+        coverage = 0.0
+        if rid in bm25_scores or rid in like_ids:
+            coverage = 1.0 if literal else _memory_coverage(terms, r["content"], conversational)
+        fts_hit = rid in bm25_scores and coverage > 0
+        like_hit = rid in like_ids and coverage > 0
         vector_hit = has_vector and vec_sim >= RECALL_VEC_SIM_THRESHOLD
         if fts_hit or like_hit:
             match_source = "hybrid" if vector_hit else (
@@ -2661,12 +2681,16 @@ def recall_memory(user_id: int, query: str = "", limit: int = 20,
         else:
             continue
 
-        score = (
-            RECALL_VEC_SIM_WEIGHT * vec_sim
-            + RECALL_BM25_WEIGHT * bm25_norm
-            + base_score
-            + (RECALL_KEYWORD_BOOST if bm25_norm > 0 else 0)
-        )
+        # A weak text overlap must not boost a vector-only result. Importance
+        # and access history break ties, but cannot outweigh search evidence.
+        bm25_norm = min(1.0, abs(bm25_scores[rid]) / 10.0) if fts_hit else 0.0
+        score = base_score
+        if query:
+            score = (
+                RECALL_VEC_SIM_WEIGHT * max(0.0, vec_sim)
+                + RECALL_BM25_WEIGHT * bm25_norm
+                + RECALL_KEYWORD_BOOST * coverage
+            )
 
         scored.append({
             "id": rid,
@@ -2680,20 +2704,17 @@ def recall_memory(user_id: int, query: str = "", limit: int = 20,
                 "evidence_end": "",
             }),
             "score": round(score, 3),
+            "_tie_break": base_score,
             "vec_sim": round(vec_sim, 3),
             "match_source": match_source,
             "fts_hit": fts_hit,
             "has_vector": has_vector,
         })
 
-    scored.sort(
-        key=lambda item: (
-            item["match_source"] != "fallback",
-            item["score"],
-        ),
-        reverse=True,
-    )
+    scored.sort(key=lambda item: (item["score"], item["_tie_break"]), reverse=True)
     result = scored[:limit]
+    for item in result:
+        del item["_tie_break"]
 
     if bump_access:
         item_ids = [m["id"] for m in result]

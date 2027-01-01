@@ -234,7 +234,9 @@ two weeks.
 
 Automatic recall searches the current sentence and a bounded recent completed
 conversation independently, prioritizing the current topic and deduplicating
-Memory Items. Embedding cache misses share one batch request; there is no extra
+Memory Items. Only actual message text enters the search, so speaker labels
+cannot manufacture a keyword hit. Standalone identifiers use literal matching
+without context or embeddings. Embedding cache misses share one batch request; there is no extra
 Lite selection call. Repeat cooldown applies only to the same query context
 after Main has received it. Reference counts describe actual Main exposure, not
 unshown search candidates.
@@ -633,8 +635,12 @@ truncation leaves the batch pending rather than accepting a partial extraction.
 The official DeepSeek adapter supports a per-request thinking override; this
 coordinator disables thinking for its extraction request without changing the
 shared client's defaults, Main, or other Lite tasks.
-FTS/LIKE is always the text recall path; vectors only add candidates when an
-embedding is available, and recent-only rows are never semantic recall filler.
+Explicit keyword searches prefer all terms in FTS5, then broaden to partial
+matches. Escaped LIKE covers literal lookups and missing FTS results.
+Multi-term text hits require at least two shared terms and half the query
+terms. In a conversation, covering half of a shorter memory also qualifies.
+Vectors can add semantic matches independently. Importance and access history
+break relevance ties, and recent-only rows are never semantic recall filler.
 
 ## Self Reminder flow
 

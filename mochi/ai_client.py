@@ -26,7 +26,7 @@ from mochi.native_payload import AnthropicTurn
 from mochi.prompt_loader import get_prompt, get_system_chat_modules
 from mochi.db import (
     save_message, save_message_once, log_usage,
-    recall_memory, mark_memory_items_accessed, get_conversation_context,
+    is_literal_memory_query, recall_memory, mark_memory_items_accessed, get_conversation_context,
     start_tool_execution, finish_tool_execution,
 )
 from mochi.core_store import read_core
@@ -154,16 +154,14 @@ def _memory_recall_queries(text: str, user_id: int) -> list[str]:
     if assistants:
         selected.append(assistants[-1])
     selected.sort(key=lambda message: message["id"])
-    labels = {"user": "用户", "assistant": "Mochi"}
+    # Only conversation content is evidence. Injected speaker labels would
+    # match memories mentioning either participant on every turn.
     lines = [
-        f"[{labels[message['role']]}] {' '.join(message['content'].split())[:500]}"
+        " ".join(message["content"].split())[:500]
         for message in selected if message["content"].strip()
     ]
     if lines:
-        queries.append(
-            "最近已完成对话：\n" + "\n".join(lines)
-            + f"\n[当前用户] {text.strip()}"
-        )
+        queries.append("\n".join([*lines, queries[0]]))
     return queries
 
 
@@ -197,8 +195,9 @@ def _retrieve_memories_for_turn(text: str, user_id: int) -> list[dict]:
     if not MEMORY_AUTO_RECALL or not text or not text.strip():
         return []
 
+    literal = is_literal_memory_query(text)
     try:
-        queries = _memory_recall_queries(text, user_id)
+        queries = [text.strip()] if literal else _memory_recall_queries(text, user_id)
     except sqlite3.Error as exc:
         log.warning("auto-recall continuity unavailable: %s", exc)
         queries = [text.strip()]
@@ -214,7 +213,8 @@ def _retrieve_memories_for_turn(text: str, user_id: int) -> list[dict]:
     embeddings = [None] * len(queries)
     try:
         from mochi.model_pool import get_pool
-        embeddings = get_pool().embed_batch(queries)
+        if not literal:
+            embeddings = get_pool().embed_batch(queries)
         if len(embeddings) != len(queries):
             raise ValueError("auto-recall embedding count mismatch")
     except Exception as exc:
@@ -231,7 +231,7 @@ def _retrieve_memories_for_turn(text: str, user_id: int) -> list[dict]:
                 user_id, query=query,
                 limit=max(1, MEMORY_AUTO_RECALL_TOP_K),
                 query_embedding=embedding,
-                bump_access=False,
+                bump_access=False, conversational=True,
             )
             recalled.extend(items)
 
@@ -268,7 +268,7 @@ def _retrieve_memories_for_turn(text: str, user_id: int) -> list[dict]:
             })
 
         from mochi.config import KG_ENABLED
-        if KG_ENABLED:
+        if KG_ENABLED and not literal:
             try:
                 from mochi.knowledge_graph import find_matching_entities, entity_context_for_prompt
                 matched = find_matching_entities(user_id, text)

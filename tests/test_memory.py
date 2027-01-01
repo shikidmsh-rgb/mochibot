@@ -40,6 +40,9 @@ def test_memory_retries_incomplete_input_and_keeps_corrections_searchable(monkey
     assert db.update_memory_item(item["id"], owner_id, content="Prefers coffee now", importance=2)
     assert db.recall_memory(owner_id, query="jasmine", bump_access=False) == []
     assert db.recall_memory(owner_id, query="coffee", bump_access=False)[0]["id"] == item["id"]
+    # A single shared English word cannot establish a multi-term or identifier match.
+    assert db.recall_memory(owner_id, query="coffee grinder", bump_access=False) == []
+    assert db.recall_memory(owner_id, query="coffee_diag_nohit_20270101", bump_access=False) == []
     recalled = ai_client._retrieve_memories_for_turn("coffee", owner_id)
     assert [memory["memory_id"] for memory in recalled] == [item["id"]]
     assert db.recall_memory(2, query="coffee", bump_access=False) == []

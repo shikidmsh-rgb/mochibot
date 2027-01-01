@@ -5,7 +5,7 @@ import logging
 
 from mochi.skills.base import Skill, SkillContext, SkillResult
 from mochi.db import (
-    recall_memory as db_recall,
+    is_literal_memory_query, recall_memory as db_recall,
     list_all_memories as db_list_all, delete_memory_items,
     get_memory_stats as db_stats,
     list_memory_trash as db_list_trash,
@@ -52,7 +52,7 @@ class MemorySkill(Skill):
             query = args.get("query", "")
             # Generate embedding for hybrid vector search
             query_embedding = None
-            if query:
+            if query and not is_literal_memory_query(query):
                 try:
                     from mochi.model_pool import get_pool
                     query_embedding = get_pool().embed(query)
