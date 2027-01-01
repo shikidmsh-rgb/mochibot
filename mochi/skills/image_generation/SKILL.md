@@ -12,6 +12,7 @@ type: tool
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | prompt | string | yes | 想生成的图片描述。 |
+| save_as_room_asset | string | no | 可选。同时保存到网页小屋素材目录的文件名（如 `bg.png`、`avatar.png`），供小屋页面通过 `{assetsBase}/文件名` 引用。需开启小屋装修权限。 |
 
 ## Capability Context
 

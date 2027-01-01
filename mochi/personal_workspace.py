@@ -276,6 +276,23 @@ def read_workspace(paths: list[str], *, offset: int = 0, limit: int = MAX_READ_C
     }
 
 
+def _extract_edit_pairs(args: dict) -> list[tuple[str, str]]:
+    if "edits" in args:
+        raw = args["edits"]
+        if not isinstance(raw, list) or not 1 <= len(raw) <= 20:
+            raise documents.InvalidArgumentsError("edits must be an array of 1 to 20 {old_text, new_text} objects")
+        pairs: list[tuple[str, str]] = []
+        for idx, item in enumerate(raw):
+            if not isinstance(item, dict) or set(item) != {"old_text", "new_text"}:
+                raise documents.InvalidArgumentsError(f"edit #{idx + 1} must contain only old_text and new_text")
+            old_text, new_text = item["old_text"], item["new_text"]
+            if not isinstance(old_text, str) or not old_text or not isinstance(new_text, str):
+                raise documents.InvalidArgumentsError(f"edit #{idx + 1}: old_text must be nonempty and new_text must be a string")
+            pairs.append((old_text, new_text))
+        return pairs
+    return [(args["old_text"], args["new_text"])]
+
+
 def edit_workspace(action: str, path: str, args: dict) -> dict:
     target = address(path)
     require_file_scope(target.kind, write=True)
@@ -283,7 +300,7 @@ def edit_workspace(action: str, path: str, args: dict) -> dict:
         if not target.relative or action not in {"create", "append", "edit"} or "files" in args:
             raise documents.InvalidArgumentsError("Documents support single-file create, append, and exact edit only")
         if action == "edit":
-            payload = documents.edit_file(target.relative, args["old_text"], args["new_text"])
+            payload = documents.edit_file_batch(target.relative, _extract_edit_pairs(args))
         else:
             operation = documents.create_file if action == "create" else documents.append_file
             payload = operation(target.relative, args["content"])
@@ -324,7 +341,7 @@ def edit_workspace(action: str, path: str, args: dict) -> dict:
             if action in operations:
                 payload = operations[action](target.relative, args["content"])
             elif action == "edit":
-                payload = room_store.edit_file(target.relative, args["old_text"], args["new_text"])
+                payload = room_store.edit_file_batch(target.relative, _extract_edit_pairs(args))
             elif action == "remove":
                 payload = room_store.remove_file(target.relative)
             else:
@@ -361,7 +378,7 @@ def edit_workspace(action: str, path: str, args: dict) -> dict:
         if action in operations:
             payload = operations[action](target.name, target.relative, args["content"])
         elif action == "edit":
-            payload = store.edit_file(target.name, target.relative, args["old_text"], args["new_text"])
+            payload = store.edit_file_batch(target.name, target.relative, _extract_edit_pairs(args))
         elif action == "remove":
             payload = store.remove_file(target.name, target.relative)
         else:

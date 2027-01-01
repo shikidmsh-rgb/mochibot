@@ -257,3 +257,28 @@ def list_media_for_turns(user_id: int, turn_ids: list[str]) -> dict[tuple[str, s
         key = (row["turn_id"], row["role"])
         grouped.setdefault(key, []).append(dict(row))
     return grouped
+
+
+def list_recent_user_uploads(user_id: int, *, limit: int = 6) -> list[tuple[str, Path]]:
+    """Return up to ``limit`` recent user-uploaded files/images as ``(display_name, path)``."""
+    if not user_id or limit < 1:
+        return []
+    ensure_media_schema()
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "SELECT media_id, filename, rel_path FROM web_media "
+            "WHERE user_id = ? AND role = 'user' ORDER BY created_at DESC LIMIT ?",
+            (user_id, limit),
+        ).fetchall()
+    finally:
+        conn.close()
+    root = _media_dir().resolve()
+    found: list[tuple[str, Path]] = []
+    for row in rows:
+        target = (root / row["rel_path"]).resolve()
+        if not target.is_relative_to(root) or not target.is_file():
+            continue
+        name = Path(row["filename"] or row["rel_path"]).name
+        found.append((name, target))
+    return found

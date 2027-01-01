@@ -21,7 +21,8 @@ _WORKSPACE_ALIASES = frozenset({
     "inspect_extension", "write_extension",
 })
 _WORKSPACE_TOOLS = frozenset({
-    "browse_workspace", "edit_workspace", "run_extension", "activate_extension",
+    "browse_workspace", "edit_workspace", "publish_room", "run_python",
+    "run_extension", "activate_extension",
 })
 
 

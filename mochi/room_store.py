@@ -34,7 +34,7 @@ MAX_FILE_BYTES = 256 * 1024
 MAX_ROOM_BYTES = 4 * 1024 * 1024
 MAX_ROOM_FILES = 64
 MAX_STATE_BYTES = 256 * 1024
-MAX_READ_CHARS = 12000
+MAX_READ_CHARS = 32000
 MAX_LIST_RESULTS = 100
 MAX_SEARCH_RESULTS = 20
 MAX_SEARCH_QUERY_CHARS = 512
@@ -557,10 +557,20 @@ def append_file(rel_path: str, content: str) -> dict:
 
 
 def edit_file(rel_path: str, old_text: str, new_text: str) -> dict:
-    if not isinstance(old_text, str) or not old_text:
-        raise RoomError("invalid_arguments", "old_text must be a nonempty string")
-    if not isinstance(new_text, str):
-        raise RoomError("invalid_arguments", "new_text must be a string")
+    return edit_file_batch(rel_path, [(old_text, new_text)])
+
+
+def edit_file_batch(rel_path: str, edits: list[tuple[str, str]]) -> dict:
+    if not isinstance(edits, list) or not edits:
+        raise RoomError("invalid_arguments", "edits must be a nonempty list")
+    for idx, pair in enumerate(edits):
+        if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+            raise RoomError("invalid_arguments", f"edit #{idx + 1} must contain old_text and new_text")
+        old_text, new_text = pair
+        if not isinstance(old_text, str) or not old_text:
+            raise RoomError("invalid_arguments", f"edit #{idx + 1}: old_text must be a nonempty string")
+        if not isinstance(new_text, str):
+            raise RoomError("invalid_arguments", f"edit #{idx + 1}: new_text must be a string")
     with _operation():
         require_room_edit()
         norm = "/".join(_relative(rel_path))
@@ -570,14 +580,20 @@ def edit_file(rel_path: str, old_text: str, new_text: str) -> dict:
         if not target.is_file():
             raise RoomError("not_found", f"Draft file does not exist: {norm}")
         existing = target.read_text(encoding="utf-8")
-        first = existing.find(old_text)
-        if first == -1 or existing.find(old_text, first + 1) != -1:
-            raise RoomError("edit_mismatch", "old_text must occur exactly once in the file.")
-        updated = existing[:first] + new_text + existing[first + len(old_text):]
+        updated = existing
+        for idx, (old_text, new_text) in enumerate(edits):
+            first = updated.find(old_text)
+            if first == -1 or updated.find(old_text, first + 1) != -1:
+                prefix = f"edit #{idx + 1}: " if len(edits) > 1 else ""
+                raise RoomError("edit_mismatch", f"{prefix}old_text must occur exactly once in the file.")
+            updated = updated[:first] + new_text + updated[first + len(old_text):]
         encoded = _encode_text(updated)
         _check_draft_quota(draft, replacing=target, new_size=len(encoded))
         _atomic_write_bytes(target, encoded)
-        return {"bytes": len(encoded), "state_changed": updated != existing}
+        res = {"bytes": len(encoded), "state_changed": updated != existing}
+        if len(edits) > 1:
+            res["edits_applied"] = len(edits)
+        return res
 
 
 def remove_file(rel_path: str) -> dict:
@@ -595,6 +611,70 @@ def remove_file(rel_path: str) -> dict:
 # ── Publish / Rollback / Reset ───────────────────────────────────────────────
 
 
+_HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
+_SCRIPT_OPEN_RE = re.compile(r"<script\b(?![^>]*/>)[^>]*>", re.I)
+_SCRIPT_CLOSE_RE = re.compile(r"</script\s*>", re.I)
+_STYLE_OPEN_RE = re.compile(r"<style\b(?![^>]*/>)[^>]*>", re.I)
+_STYLE_CLOSE_RE = re.compile(r"</style\s*>", re.I)
+_LOCAL_REF_RE = re.compile(
+    r"""<(?:script|link)\b[^>]*?\b(?:src|href)\s*=\s*["']([^"'#?]+)["']""",
+    re.I,
+)
+_EXT_REF_RE = re.compile(
+    r"""<(?:script|link|img)\b[^>]*?\b(?:src|href)\s*=\s*["'](https?://[^"']+)["']""",
+    re.I,
+)
+_ASSET_REF_RE = re.compile(
+    r"""(?:assetsBase[^"'`]{0,12}|["'./])assets/([A-Za-z0-9._-]+)""",
+)
+
+
+def _validate_room_draft(draft: Path) -> list[str]:
+    """Run fast structural checks (failing on broken HTML) and return advisory warnings."""
+    warnings: list[str] = []
+    draft_files = {rel for rel, _, _ in _walk_files(draft)}
+    existing_assets = {rel for rel, _, _ in _walk_files(assets_root())}
+
+    for rel, full, _ in _walk_files(draft):
+        if full.suffix.lower() not in {".html", ".htm"}:
+            continue
+        try:
+            raw = full.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            raise RoomError("invalid_entry", f"room/draft/{rel} must be valid UTF-8.") from exc
+        stripped = _HTML_COMMENT_RE.sub("", raw)
+        if len(_SCRIPT_OPEN_RE.findall(stripped)) != len(_SCRIPT_CLOSE_RE.findall(stripped)):
+            raise RoomError(
+                "invalid_entry",
+                f"room/draft/{rel} has mismatched <script> / </script> tags.",
+            )
+        if len(_STYLE_OPEN_RE.findall(stripped)) != len(_STYLE_CLOSE_RE.findall(stripped)):
+            raise RoomError(
+                "invalid_entry",
+                f"room/draft/{rel} has mismatched <style> / </style> tags.",
+            )
+        for ref in _LOCAL_REF_RE.findall(stripped):
+            clean = ref.strip()
+            if (
+                not clean
+                or clean.startswith(("/", "http://", "https://", "//", "data:", "blob:", "../", "assets/", "./assets/"))
+                or "${" in clean
+            ):
+                continue
+            rel_ref = clean[2:] if clean.startswith("./") else clean
+            if rel_ref not in draft_files:
+                raise RoomError(
+                    "invalid_entry",
+                    f"room/draft/{rel} references missing draft file: {clean}",
+                )
+        for ext_url in _EXT_REF_RE.findall(stripped):
+            warnings.append(f"External URL blocked by Room CSP ('self' only): {ext_url[:100]}")
+        for asset_name in dict.fromkeys(_ASSET_REF_RE.findall(stripped)):
+            if asset_name not in existing_assets and f"assets/{asset_name}" not in draft_files:
+                warnings.append(f"Referenced room asset not found in data/room/assets/: {asset_name}")
+    return warnings[:12]
+
+
 def publish(*, require_edit_permission: bool = True) -> dict:
     """Publish ``draft/`` -> ``current/``, backing up prior ``current/`` to ``previous/``."""
     with _operation():
@@ -610,6 +690,7 @@ def publish(*, require_edit_permission: bool = True) -> dict:
             raise RoomError("invalid_entry", "room/draft/index.html must be valid UTF-8.") from exc
         if not html_text.strip():
             raise RoomError("invalid_entry", "room/draft/index.html cannot be empty.")
+        warnings = _validate_room_draft(draft)
 
         root = room_root()
         current = _area_dir("current", required=False)
@@ -635,13 +716,16 @@ def publish(*, require_edit_permission: bool = True) -> dict:
                 shutil.rmtree(staging, ignore_errors=True)
 
         _notify_room_updated()
-        return {
+        result = {
             "action": "publish",
             "mode": "custom",
             "files": [rel for rel, _, _ in _walk_files(current)],
             "has_previous": (previous / "index.html").is_file(),
             "state_changed": True,
         }
+        if warnings:
+            result["warnings"] = warnings
+        return result
 
 
 def rollback() -> dict:

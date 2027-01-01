@@ -15,7 +15,7 @@ from mochi.skills.base import Skill, SkillContext, SkillResult
 
 _GUIDE = Path(__file__).resolve().parents[3] / "docs" / "extensions.md"
 _ROOM_GUIDE = Path(__file__).resolve().parents[3] / "docs" / "room.md"
-_TOOLS = {"browse_workspace", "edit_workspace", "publish_room", "run_extension", "activate_extension"}
+_TOOLS = {"browse_workspace", "edit_workspace", "publish_room", "run_python", "run_extension", "activate_extension"}
 
 
 def _text(args: dict, key: str, *, empty: bool = False) -> str:
@@ -75,6 +75,22 @@ class PersonalWorkspaceSkill(Skill):
                     },
                 })
                 props["old_text"]["minLength"] = 1
+                if "edits" in props:
+                    props["edits"].update({
+                        "minItems": 1, "maxItems": 20,
+                        "items": {
+                            "type": "object", "additionalProperties": False,
+                            "required": ["old_text", "new_text"],
+                            "properties": {
+                                "old_text": {"type": "string", "minLength": 1},
+                                "new_text": {"type": "string"},
+                            },
+                        },
+                    })
+            if "code" in props:
+                props["code"].update({"minLength": 1, "maxLength": store.MAX_FILE_BYTES})
+                if "timeout" in props:
+                    props["timeout"].update({"minimum": 1, "maximum": runner.MAX_TIMEOUT})
             if "arguments" in props:
                 props["arguments"]["items"] = {"type": "string"}
                 props["script"].update({"minLength": 1, "maxLength": 240})
@@ -86,7 +102,7 @@ class PersonalWorkspaceSkill(Skill):
         room_edit = room_store.room_edit_enabled()
         hidden = set()
         if not development:
-            hidden.update({"run_extension", "activate_extension"})
+            hidden.update({"run_python", "run_extension", "activate_extension"})
         if not (room_edit and workspace.file_scope_available("room", write=True)):
             hidden.add("publish_room")
         if not any(workspace.file_scope_available(kind) for kind in ("documents", "extensions", "room")):
@@ -158,7 +174,7 @@ class PersonalWorkspaceSkill(Skill):
         allowed = {
             "create": {"action", "path", "content", "files"},
             "append": {"action", "path", "content"},
-            "edit": {"action", "path", "old_text", "new_text"},
+            "edit": {"action", "path", "old_text", "new_text", "edits"},
             "replace": {"action", "path", "content"},
             "remove": {"action", "path"},
         }
@@ -168,8 +184,13 @@ class PersonalWorkspaceSkill(Skill):
         path = _text(args, "path")
         target = workspace.address(path)
         if action == "edit":
-            _text(args, "old_text")
-            _text(args, "new_text", empty=True)
+            has_single = "old_text" in args or "new_text" in args
+            has_batch = "edits" in args
+            if has_single == has_batch:
+                raise documents.InvalidArgumentsError("edit requires either old_text/new_text or edits (not both)")
+            if has_single:
+                _text(args, "old_text")
+                _text(args, "new_text", empty=True)
         elif action in {"append", "replace"} or (
             action == "create" and (target.kind == "documents" or target.relative)
         ):
@@ -213,6 +234,47 @@ class PersonalWorkspaceSkill(Skill):
                 payload = await asyncio.to_thread(self._edit, args)
             elif tool == "publish_room":
                 payload = await asyncio.to_thread(self._publish_room, args)
+            elif tool == "run_python":
+                _only(args, {"code", "timeout"})
+                workspace.require_development()
+                code = _text(args, "code")
+                timeout = args.get("timeout", 30)
+                if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+                    raise documents.InvalidArgumentsError("timeout must be a number between 1 and 60")
+                uploads = []
+                try:
+                    from mochi.web import media as web_media
+                    uploads = await asyncio.to_thread(
+                        web_media.list_recent_user_uploads, context.user_id, limit=6,
+                    )
+                except Exception:
+                    uploads = []
+                collect_assets = bool(
+                    room_store.room_edit_enabled() and workspace.file_scope_available("room", write=True)
+                )
+                report, img_bytes = await runner.run_python(
+                    code, timeout=float(timeout), uploads=uploads, collect_room_assets=collect_assets,
+                )
+                attached_image = None
+                if img_bytes:
+                    try:
+                        from mochi.transport import ImageAttachment
+                        attached_image = ImageAttachment.from_bytes(img_bytes)
+                    except ValueError as exc:
+                        report["chat_image_error"] = str(exc)
+                success = bool(report["success"])
+                return SkillResult(
+                    output=_json(report),
+                    success=success,
+                    error_code="" if success else ("python_timeout" if report.get("timed_out") else "python_run_failed"),
+                    retryable=False if not success else None,
+                    summary=(
+                        f"Standalone Python script {'completed' if success else 'failed'} "
+                        f"(exit_code={report.get('exit_code')})."
+                    ),
+                    state_changed=bool(report.get("saved_room_assets")),
+                    image=attached_image,
+                )
             else:
                 _only(args, {"path", "script", "arguments"} if tool == "run_extension" else {"path"})
                 target = workspace.draft_address(_text(args, "path"))

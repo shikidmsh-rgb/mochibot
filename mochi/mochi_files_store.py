@@ -23,7 +23,7 @@ MAX_LIST_RESULTS = 100
 MAX_SEARCH_RESULTS = 20
 MAX_SEARCH_QUERY_CHARS = 512
 MAX_SEARCH_EXCERPT_CHARS = 240
-MAX_READ_CHARS = 16 * 1024
+MAX_READ_CHARS = 32000
 LOCK_TIMEOUT_SECONDS = 10.0
 LOCK_POLL_SECONDS = 0.05
 
@@ -610,20 +610,39 @@ def append_file(path: str, content: str) -> dict:
 
 
 def edit_file(path: str, old_text: str, new_text: str) -> dict:
-    _encode_utf8(old_text, "old_text")
-    _encode_utf8(new_text, "new_text")
-    if not old_text:
-        raise InvalidArgumentsError("old_text must be nonempty")
+    return edit_file_batch(path, [(old_text, new_text)])
 
-    def replace_once(current: str) -> str:
-        first = current.find(old_text)
-        second = current.find(old_text, first + 1) if first >= 0 else -1
-        if first < 0 or second >= 0:
-            count = 0 if first < 0 else 2
-            raise FileConflictError(
-                f"old_text must occur exactly once; found {count} "
-                f"{'matches' if count != 2 else 'or more matches'}"
-            )
-        return current[:first] + new_text + current[first + len(old_text):]
 
-    return _mutate_file("edit", path, replace_once)
+def edit_file_batch(path: str, edits: list[tuple[str, str]]) -> dict:
+    if not isinstance(edits, list) or not edits:
+        raise InvalidArgumentsError("edits must be a nonempty list")
+    prepared: list[tuple[str, str]] = []
+    for idx, pair in enumerate(edits):
+        if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+            raise InvalidArgumentsError(f"edit #{idx + 1} must be an (old_text, new_text) pair")
+        old_text, new_text = pair
+        _encode_utf8(old_text, "old_text")
+        _encode_utf8(new_text, "new_text")
+        if not old_text:
+            raise InvalidArgumentsError(f"edit #{idx + 1}: old_text must be nonempty")
+        prepared.append((old_text, new_text))
+
+    def replace_all(current: str) -> str:
+        updated = current
+        for idx, (old_text, new_text) in enumerate(prepared):
+            first = updated.find(old_text)
+            second = updated.find(old_text, first + 1) if first >= 0 else -1
+            if first < 0 or second >= 0:
+                count = 0 if first < 0 else 2
+                prefix = f"edit #{idx + 1}: " if len(prepared) > 1 else ""
+                raise FileConflictError(
+                    f"{prefix}old_text must occur exactly once; found {count} "
+                    f"{'matches' if count != 2 else 'or more matches'}"
+                )
+            updated = updated[:first] + new_text + updated[first + len(old_text):]
+        return updated
+
+    result = _mutate_file("edit", path, replace_all)
+    if len(prepared) > 1:
+        result["edits_applied"] = len(prepared)
+    return result

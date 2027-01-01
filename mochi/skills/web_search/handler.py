@@ -4,12 +4,15 @@ import asyncio
 from calendar import monthrange
 from datetime import datetime
 import hashlib
+import ipaddress
 import json
 import logging
 import re
+import socket
 import time
 from collections import OrderedDict
 from html.parser import HTMLParser
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -452,11 +455,220 @@ async def _web_search(
 
 
 # ---------------------------------------------------------------------------
+# Safe read-only webpage fetch (SSRF-guarded)
+# ---------------------------------------------------------------------------
+
+_FETCH_TIMEOUT_S = 15
+_FETCH_MAX_BYTES = 2 * 1024 * 1024
+_FETCH_MAX_REDIRECTS = 5
+_FETCH_MIN_CHARS = 1000
+_FETCH_DEFAULT_CHARS = 12000
+_FETCH_MAX_CHARS = 24000
+_FETCH_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+)
+
+
+def _is_public_ip(raw_ip: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(raw_ip.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return bool(addr.is_global)
+
+
+async def _validate_public_url(url: str) -> str:
+    clean = (url or "").strip()
+    if not clean or len(clean) > 2048 or re.search(r"[\x00-\x1f\x7f]", clean):
+        raise ValueError("Invalid URL.")
+    parsed = urlsplit(clean)
+    if parsed.scheme.lower() not in {"http", "https"}:
+        raise ValueError("Only http:// and https:// URLs are supported.")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("URLs with embedded credentials are not allowed.")
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
+        raise ValueError("Private or local network addresses are not allowed.")
+    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    if not 1 <= port <= 65535:
+        raise ValueError("Invalid port.")
+
+    # Check literal IP first, then resolve DNS and require every resolved IP to be public.
+    try:
+        literal = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        literal = None
+    if literal is not None:
+        if not _is_public_ip(host):
+            raise ValueError("Private or local network addresses are not allowed.")
+        return clean
+
+    try:
+        infos = await asyncio.to_thread(socket.getaddrinfo, host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValueError(f"Could not resolve host '{host}'.") from exc
+    if not infos:
+        raise ValueError(f"Could not resolve host '{host}'.")
+    for info in infos:
+        ip_str = info[4][0]
+        if not _is_public_ip(ip_str):
+            raise ValueError("Target resolves to a private or non-public network address.")
+    return clean
+
+
+class _PageTextParser(HTMLParser):
+    """Extract page title and readable block text without executing scripts."""
+
+    _SKIP_TAGS = frozenset({"script", "style", "noscript", "svg", "template", "iframe", "canvas", "head"})
+    _BLOCK_TAGS = frozenset({
+        "p", "div", "section", "article", "main", "header", "footer", "aside", "nav",
+        "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "blockquote", "pre", "br", "hr",
+    })
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._skip_depth = 0
+        self._in_title = False
+        self.title_parts: list[str] = []
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        t = tag.lower()
+        if t == "title":
+            self._in_title = True
+            return
+        if t in self._SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if self._skip_depth == 0 and t in self._BLOCK_TAGS:
+            self.parts.append("\n")
+            if t == "li":
+                self.parts.append("- ")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t == "title":
+            self._in_title = False
+            return
+        if t in self._SKIP_TAGS:
+            self._skip_depth = max(0, self._skip_depth - 1)
+            return
+        if self._skip_depth == 0 and t in self._BLOCK_TAGS:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self.title_parts.append(data)
+            return
+        if self._skip_depth == 0:
+            self.parts.append(data)
+
+    def extract(self) -> tuple[str, str]:
+        title = _single_line(self.title_parts)
+        raw = "".join(self.parts)
+        lines = [re.sub(r"[ \t\r\f\v]+", " ", line).strip() for line in raw.splitlines()]
+        cleaned: list[str] = []
+        blank_run = 0
+        for line in lines:
+            if not line:
+                blank_run += 1
+                if blank_run <= 1 and cleaned:
+                    cleaned.append("")
+            else:
+                blank_run = 0
+                cleaned.append(line)
+        return title, "\n".join(cleaned).strip()
+
+
+async def _fetch_webpage(url: str, *, max_chars: int = _FETCH_DEFAULT_CHARS) -> str:
+    current_url = await _validate_public_url(url)
+    headers = {
+        "User-Agent": _FETCH_UA,
+        "Accept": "text/html,application/xhtml+xml,text/plain,text/markdown,application/json;q=0.9,*/*;q=0.5",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    }
+    timeout = httpx.Timeout(_FETCH_TIMEOUT_S)
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+        for _ in range(_FETCH_MAX_REDIRECTS + 1):
+            async with client.stream("GET", current_url, headers=headers) as resp:
+                if resp.status_code in {301, 302, 303, 307, 308}:
+                    location = resp.headers.get("location")
+                    if not location:
+                        raise ValueError(f"Redirect response ({resp.status_code}) missing Location header.")
+                    next_url = urljoin(current_url, location)
+                    current_url = await _validate_public_url(next_url)
+                    continue
+                resp.raise_for_status()
+                ctype = (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                if ctype and not (
+                    ctype.startswith("text/")
+                    or ctype in {"application/xhtml+xml", "application/json", "application/xml", "application/ld+json"}
+                ):
+                    raise ValueError(f"Unsupported content type: {ctype}")
+                buf = bytearray()
+                truncated_bytes = False
+                async for chunk in resp.aiter_bytes(16384):
+                    remaining = _FETCH_MAX_BYTES - len(buf)
+                    if remaining <= 0:
+                        truncated_bytes = True
+                        break
+                    if len(chunk) > remaining:
+                        buf.extend(chunk[:remaining])
+                        truncated_bytes = True
+                        break
+                    buf.extend(chunk)
+                encoding = resp.encoding or "utf-8"
+                try:
+                    raw_text = bytes(buf).decode(encoding, errors="replace")
+                except LookupError:
+                    raw_text = bytes(buf).decode("utf-8", errors="replace")
+                title = ""
+                if not ctype or "html" in ctype or "xhtml" in ctype:
+                    parser = _PageTextParser()
+                    parser.feed(raw_text)
+                    parser.close()
+                    title, body = parser.extract()
+                else:
+                    body = raw_text.strip()
+                if not body:
+                    return f"URL: {current_url}\n(未能提取到可读正文，页面可能需要登录后查看或依赖前端脚本渲染。)"
+                clipped = len(body) > max_chars
+                text = body[:max_chars]
+                header_lines = [f"URL: {current_url}"]
+                if title:
+                    header_lines.append(f"Title: {title}")
+                if clipped or truncated_bytes:
+                    header_lines.append(f"(正文已截断至 {len(text)} 字符)")
+                return "\n".join(header_lines) + "\n\n" + text
+        raise ValueError("Too many redirects.")
+
+
+# ---------------------------------------------------------------------------
 # Skill handler
 # ---------------------------------------------------------------------------
 
 class WebSearchSkill(Skill):
     async def execute(self, context: SkillContext) -> SkillResult:
+        if context.tool_name == "fetch_webpage":
+            url = str(context.args.get("url") or "").strip()
+            if not url:
+                return SkillResult(output="URL is empty.", success=False)
+            raw_max = context.args.get("max_chars", _FETCH_DEFAULT_CHARS)
+            try:
+                max_chars = max(_FETCH_MIN_CHARS, min(_FETCH_MAX_CHARS, int(raw_max)))
+            except (TypeError, ValueError):
+                max_chars = _FETCH_DEFAULT_CHARS
+            try:
+                content = await _fetch_webpage(url, max_chars=max_chars)
+                return SkillResult(output=content, content_source="external_web")
+            except (httpx.HTTPError, ValueError, OSError) as exc:
+                error = _search_error_label(exc)
+                log.warning("Webpage fetch failed (%s): %s", url[:120], error)
+                return SkillResult(output=f"Fetch error: {error}", success=False)
+
         if context.tool_name != "web_search":
             return SkillResult(output=f"Unknown tool: {context.tool_name}", success=False)
 

@@ -17,7 +17,7 @@ MAX_FILE_BYTES = 256 * 1024
 MAX_PACKAGE_BYTES = 4 * 1024 * 1024
 MAX_PACKAGE_FILES = 256
 MAX_PACKAGE_ENTRIES = 512
-MAX_READ_CHARS = 12000
+MAX_READ_CHARS = 32000
 MAX_READ_FILES = 16
 MAX_LIST_RESULTS = 100
 MAX_SEARCH_RESULTS = 20
@@ -269,7 +269,7 @@ def list_extensions() -> list[dict]:
 
 def read_files(
     extension_id: str, paths: list[str], *, area: str = "draft",
-    offset: int = 0, limit: int = 12000,
+    offset: int = 0, limit: int = MAX_READ_CHARS,
 ) -> dict:
     with _operation():
         if not isinstance(paths, list) or len(paths) > MAX_READ_FILES:
@@ -478,17 +478,34 @@ def search_files(
 
 
 def edit_file(extension_id: str, path: str, old_text: str, new_text: str) -> dict:
+    return edit_file_batch(extension_id, path, [(old_text, new_text)])
+
+
+def edit_file_batch(extension_id: str, path: str, edits: list[tuple[str, str]]) -> dict:
     with _operation():
-        if not isinstance(old_text, str) or not old_text or not isinstance(new_text, str):
-            raise ExtensionError("invalid_edit", "old_text must be nonempty and new_text must be a string.")
+        if not isinstance(edits, list) or not edits:
+            raise ExtensionError("invalid_edit", "edits must be a nonempty list.")
+        for idx, pair in enumerate(edits):
+            if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+                raise ExtensionError("invalid_edit", f"edit #{idx + 1} must contain old_text and new_text.")
+            old_text, new_text = pair
+            if not isinstance(old_text, str) or not old_text or not isinstance(new_text, str):
+                raise ExtensionError("invalid_edit", "old_text must be nonempty and new_text must be a string.")
         package = _area(extension_id, "draft")
         text = _read_bytes(_file_path(package, path)).decode("utf-8")
-        index = text.find(old_text)
-        if index < 0:
-            raise ExtensionError("stale_edit", "old_text no longer occurs in this draft file.")
-        if text.find(old_text, index + 1) >= 0:
-            raise ExtensionError("nonunique_edit", "old_text must occur exactly once, including overlapping matches.")
-        return {"name": extension_id, **_write_draft(package, path, text[:index] + new_text + text[index + len(old_text):])}
+        updated = text
+        for idx, (old_text, new_text) in enumerate(edits):
+            index = updated.find(old_text)
+            prefix = f"edit #{idx + 1}: " if len(edits) > 1 else ""
+            if index < 0:
+                raise ExtensionError("stale_edit", f"{prefix}old_text no longer occurs in this draft file.")
+            if updated.find(old_text, index + 1) >= 0:
+                raise ExtensionError("nonunique_edit", f"{prefix}old_text must occur exactly once, including overlapping matches.")
+            updated = updated[:index] + new_text + updated[index + len(old_text):]
+        result = {"name": extension_id, **_write_draft(package, path, updated)}
+        if len(edits) > 1:
+            result["edits_applied"] = len(edits)
+        return result
 
 
 def remove_file(extension_id: str, path: str) -> dict:

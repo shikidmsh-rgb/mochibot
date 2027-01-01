@@ -404,3 +404,208 @@ async def run_extension(
     if cancellation is not None:
         raise cancellation
     return report
+
+
+_MAX_INLINE_CODE_BYTES = 256 * 1024
+_MAX_UPLOAD_COPY_BYTES = 10 * 1024 * 1024
+_MAX_SAVED_ASSETS = 8
+_CHAT_IMAGE_NAMES = ("chat_image.png", "chat_image.jpg", "chat_image.jpeg", "chat_image.webp")
+
+
+def _safe_copy_name(name: str, used: set[str]) -> str:
+    clean = Path(name or "file.bin").name.strip() or "file.bin"
+    clean = "".join(ch if ch not in '<>:"/\\|?*\x00' else "_" for ch in clean)[:120]
+    if clean in {".", ".."} or clean.startswith("."):
+        clean = f"upload_{clean.lstrip('.')}"
+    candidate = clean
+    stem = Path(clean).stem
+    suffix = Path(clean).suffix
+    idx = 2
+    while candidate.casefold() in used:
+        candidate = f"{stem}_{idx}{suffix}"
+        idx += 1
+    used.add(candidate.casefold())
+    return candidate
+
+
+async def run_python(
+    code: str,
+    *,
+    timeout: float = 30,
+    uploads: list[tuple[str, Path]] | None = None,
+    collect_room_assets: bool = False,
+) -> tuple[dict, bytes | None]:
+    """Run a standalone Python script in a clean temporary working directory.
+
+    Returns ``(report_dict, optional_chat_image_bytes)``.
+    """
+    import shutil
+    from mochi import config, room_store
+
+    if not isinstance(code, str) or not code.strip():
+        raise store.ExtensionError("invalid_arguments", "code must be a nonempty string")
+    encoded = code.encode("utf-8")
+    if len(encoded) > _MAX_INLINE_CODE_BYTES:
+        raise store.ExtensionError("invalid_arguments", f"code exceeds {_MAX_INLINE_CODE_BYTES} bytes")
+    if (
+        isinstance(timeout, bool) or not isinstance(timeout, (float, int))
+        or not 0 < timeout <= MAX_TIMEOUT
+    ):
+        raise store.ExtensionError("invalid_timeout", "timeout must be between 1 and 60 seconds")
+
+    report: dict = {
+        "exit_code": None,
+        "stdout": "",
+        "stderr": "",
+        "timed_out": False,
+        "interrupted": False,
+        "output_truncated": False,
+        "execution_started": False,
+        "success": False,
+        "cleanup_errors": [],
+    }
+    chat_image_bytes: bytes | None = None
+    started = time.monotonic()
+    cancellation = None
+    workspace = TemporaryDirectory(prefix="mochi-py-")
+    try:
+        work = Path(workspace.name)
+        data = work / "data"
+        scratch = work / "scratch"
+        uploads_dir = work / "uploads"
+        room_assets_dir = work / "room_assets"
+        for d in (data, scratch, uploads_dir, room_assets_dir):
+            d.mkdir(parents=True, exist_ok=True)
+
+        copied_uploads: list[str] = []
+        if uploads:
+            used_names: set[str] = set()
+            for orig_name, src in uploads:
+                try:
+                    if not src.is_file() or src.stat().st_size > _MAX_UPLOAD_COPY_BYTES:
+                        continue
+                    safe_name = _safe_copy_name(orig_name, used_names)
+                    shutil.copy2(src, uploads_dir / safe_name)
+                    copied_uploads.append(safe_name)
+                except OSError:
+                    continue
+        if copied_uploads:
+            report["uploads"] = copied_uploads
+
+        entry = work / "script.py"
+        entry.write_bytes(encoded)
+
+        process = job = completion = None
+        readers = []
+        stdout, stderr, truncated = bytearray(), bytearray(), [False]
+        try:
+            if os.name == "nt":
+                job = _WindowsJob()
+            env = _environment(data, scratch)
+            env["MOCHI_UPLOADS_DIR"] = str(uploads_dir)
+            env["MOCHI_ROOM_ASSETS_DIR"] = str(room_assets_dir)
+            launch = asyncio.create_task(asyncio.create_subprocess_exec(
+                sys.executable, "-P", "-s", "-u", "-m", "mochi.extensions.worker",
+                str(entry),
+                cwd=work,
+                env=env,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=os.name != "nt",
+            ))
+            try:
+                process = await asyncio.shield(launch)
+            except asyncio.CancelledError as exc:
+                cancellation = exc
+                report["interrupted"] = True
+                while not launch.done():
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.shield(launch)
+                process = launch.result()
+                raise
+            if job is not None:
+                job.assign(process.pid)
+            readers = [
+                asyncio.create_task(_drain(process.stdout, stdout, truncated)),
+                asyncio.create_task(_drain(process.stderr, stderr, truncated)),
+            ]
+            process.stdin.write(b"1")
+            report["execution_started"] = True
+            await process.stdin.drain()
+            process.stdin.close()
+            completion = asyncio.gather(process.wait(), *readers)
+            try:
+                await asyncio.wait_for(asyncio.shield(completion), timeout)
+            except TimeoutError:
+                report["timed_out"] = True
+        except asyncio.CancelledError as exc:
+            report["interrupted"] = True
+            cancellation = exc
+        except (OSError, RuntimeError) as exc:
+            report["error"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            cleanup = asyncio.create_task(_cleanup(process, job, readers))
+            while not cleanup.done():
+                try:
+                    await asyncio.shield(cleanup)
+                except asyncio.CancelledError as exc:
+                    cancellation = exc
+                    report["interrupted"] = True
+            report["cleanup_errors"].extend(cleanup.result())
+            if completion is not None:
+                if not completion.done():
+                    completion.cancel()
+                with contextlib.suppress(asyncio.CancelledError, OSError):
+                    await completion
+            if process is not None:
+                report["exit_code"] = process.returncode
+            report["stdout"] = stdout.decode("utf-8", errors="replace")
+            report["stderr"] = stderr.decode("utf-8", errors="replace")
+            report["output_truncated"] = truncated[0]
+
+        if report["exit_code"] == 0 and not report["timed_out"] and not report["interrupted"]:
+            for img_name in _CHAT_IMAGE_NAMES:
+                candidate = work / img_name
+                if candidate.is_file() and 0 < candidate.stat().st_size <= config.WEB_MEDIA_MAX_BYTES:
+                    chat_image_bytes = candidate.read_bytes()
+                    report["chat_image"] = img_name
+                    break
+
+            if collect_room_assets and room_assets_dir.is_dir():
+                saved_assets: list[str] = []
+                asset_errors: list[str] = []
+                for path in sorted(room_assets_dir.rglob("*")):
+                    if not path.is_file() or path.is_symlink():
+                        continue
+                    if len(saved_assets) >= _MAX_SAVED_ASSETS:
+                        asset_errors.append(f"Reached max {_MAX_SAVED_ASSETS} saved room assets per run.")
+                        break
+                    rel = path.relative_to(room_assets_dir).as_posix()
+                    try:
+                        room_store.save_asset(rel, path.read_bytes())
+                        saved_assets.append(rel)
+                    except (room_store.RoomError, OSError) as exc:
+                        asset_errors.append(f"{rel}: {exc}")
+                if saved_assets:
+                    report["saved_room_assets"] = saved_assets
+                if asset_errors:
+                    report["room_asset_errors"] = asset_errors
+    finally:
+        try:
+            workspace.cleanup()
+        except OSError as exc:
+            report["cleanup_errors"].append(f"Temp directory cleanup failed: {exc}")
+
+    report["duration_seconds"] = round(time.monotonic() - started, 3)
+    report["success"] = bool(
+        report["execution_started"]
+        and report["exit_code"] == 0
+        and not report["timed_out"]
+        and not report["interrupted"]
+        and not report["cleanup_errors"]
+        and "error" not in report
+    )
+    if cancellation is not None:
+        raise cancellation
+    return report, chat_image_bytes
