@@ -1,6 +1,6 @@
 """Weather skill — get_weather tool + co-located observer.
 
-Tool: get_weather — returns current weather from Open-Meteo (via observer cache).
+Tool: get_weather — returns current weather and forecasts from Open-Meteo.
 Observer: WeatherObserver — collects weather data every 60 minutes.
 """
 

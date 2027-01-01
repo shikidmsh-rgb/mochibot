@@ -684,8 +684,16 @@
             }
             if (w.feels_like_c !== undefined) {
               chips.push(`体感 ${esc(w.feels_like_c)}°C`);
-            } else if (w.high_c !== undefined && w.low_c !== undefined) {
-              chips.push(`${esc(w.low_c)}° ~ ${esc(w.high_c)}°`);
+            }
+            if (w.daily?.length && w.timezone) {
+              const date = new Intl.DateTimeFormat("sv-SE", {timeZone: w.timezone}).format(new Date());
+              const today = w.daily.find(day => day.date === date);
+              if (today?.low_c != null && today.high_c != null) {
+                chips.push(`今日 ${esc(today.low_c)}–${esc(today.high_c)}°C`);
+              }
+              if (today?.precipitation_probability_max != null) {
+                chips.push(`降水最高 ${esc(today.precipitation_probability_max)}%`);
+              }
             }
             if (w.humidity !== undefined) {
               chips.push(`💧 ${esc(w.humidity)}%`);

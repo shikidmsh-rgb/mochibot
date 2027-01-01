@@ -1,6 +1,6 @@
 ---
 name: weather
-description: "天气查询 — 通过 Open-Meteo 获取当前天气数据"
+description: "天气查询 — 查看配置城市的当前天气和今明两天预报"
 type: hybrid
 requires:
   env: [WEATHER_CITY]
@@ -17,7 +17,7 @@ config:
 ## Tools
 
 ### get_weather (routed, adaptive)
-读取配置城市的当前天气实况，可为当下温度、降水和穿衣判断提供数据。
+读取配置城市的当前天气、今明两天的天气预报和未来 6 小时的降水概率。
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -25,5 +25,6 @@ config:
 
 ## Capability Context
 
-- 这个能力只返回当前实况，不提供明天、后天或更远的预报。当前数据不能作为未来天气已经确定的证据。
+- 每日预报包含天气状况、最高温、最低温和当天最高降水概率。逐小时降水概率可用于判断近期出行情况。
+- 预报存在不确定性，日期和时间以天气所在地为准。
 - `force_refresh` 会绕过本地缓存并访问 Open-Meteo；普通读取可能使用缓存。

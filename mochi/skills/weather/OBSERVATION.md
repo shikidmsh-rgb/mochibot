@@ -7,11 +7,16 @@ requires_config: [WEATHER_CITY]
 skill_name: weather
 ---
 
-Provides current weather data for the user's location via Open-Meteo (no API key required).
+Provides current weather and forecasts for the configured city via Open-Meteo.
 
 ## Fields
 | Field | Type | Description |
 |-------|------|-------------|
+| city | string | Configured city |
+| timezone | string | Location time zone for all timestamps |
+| current_time | string | Local current conditions timestamp |
+| daily | list | Local date, low_c, high_c, precipitation_probability_max (%) and description for today and tomorrow |
+| hourly | list | Precipitation probability (%) for each hour ending at hour_ending over the next six hours |
 | temperature_c | number | Temperature in Celsius |
 | feels_like_c | number | Feels-like temperature in Celsius |
 | condition | string | sunny / cloudy / rainy / snowy / ... |

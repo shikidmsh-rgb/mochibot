@@ -1,10 +1,11 @@
-"""Weather Observer — current conditions via Open-Meteo (no API key required).
+"""Weather Observer — current conditions and local forecasts via Open-Meteo.
 
 Requires:
   WEATHER_CITY — city name (e.g. "Tokyo", "New York", "Shanghai")
 """
 
 import logging
+from datetime import datetime, timedelta
 
 import httpx
 
@@ -18,6 +19,12 @@ _CURRENT_FIELDS = (
     "temperature_2m", "apparent_temperature", "relative_humidity_2m",
     "weather_code", "wind_speed_10m",
 )
+_DAILY_FIELDS = {
+    "temperature_2m_min": "low_c",
+    "temperature_2m_max": "high_c",
+    "precipitation_probability_max": "precipitation_probability_max",
+    "weather_code": "description",
+}
 _WEATHER_DESCRIPTIONS = {
     0: "Clear sky",
     1: "Mainly clear",
@@ -68,10 +75,42 @@ def _select_location(city: str, results: list[dict]) -> dict:
     )
 
 
+def _description(code: int) -> str:
+    return _WEATHER_DESCRIPTIONS.get(code, f"Unknown conditions ({code})")
+
+
+def _forecast(payload: dict, current_time: str) -> dict:
+    daily = payload.get("daily") or {}
+    days = []
+    for i, date in enumerate(daily.get("time", [])[:2]):
+        day = {"date": date}
+        for field, key in _DAILY_FIELDS.items():
+            values = daily.get(field) or []
+            if i < len(values) and values[i] is not None:
+                value = values[i]
+                day[key] = _description(int(value)) if field == "weather_code" else _compact_number(value)
+        if len(day) > 1:
+            days.append(day)
+
+    # Open-Meteo labels precipitation by the END of the preceding hour.
+    hourly = payload.get("hourly") or {}
+    start = datetime.fromisoformat(current_time)
+    end = start + timedelta(hours=6)
+    hours = [
+        {"hour_ending": time, "precipitation_probability": _compact_number(probability)}
+        for time, probability in zip(hourly.get("time", []), hourly.get("precipitation_probability", []))
+        if probability is not None and start < datetime.fromisoformat(time) <= end
+    ]
+    return {"daily": days, "hourly": hours}
+
+
 class WeatherObserver(Observer):
     """Fetches current weather from Open-Meteo every 60 minutes."""
 
     _VIEW_FIELDS = (
+        "city",
+        "current_time",
+        "timezone",
         "temperature_c",
         "feels_like_c",
         "condition",
@@ -84,7 +123,10 @@ class WeatherObserver(Observer):
         return self.select_view(data, scalar_fields=self._VIEW_FIELDS)
 
     def detail_view(self, data: dict) -> dict:
-        return self.select_view(data, scalar_fields=self._VIEW_FIELDS)
+        return self.select_view(data, scalar_fields=self._VIEW_FIELDS, list_fields={
+            "daily": ("date", "low_c", "high_c", "precipitation_probability_max", "description"),
+            "hourly": ("hour_ending", "precipitation_probability"),
+        }, item_limit=6)
 
     def has_delta(self, prev: dict, curr: dict) -> bool:
         """Weather does not schedule autonomous Main work."""
@@ -114,11 +156,15 @@ class WeatherObserver(Observer):
                     "latitude": location["latitude"],
                     "longitude": location["longitude"],
                     "current": ",".join(_CURRENT_FIELDS),
+                    "daily": ",".join(_DAILY_FIELDS),
+                    "hourly": "precipitation_probability",
+                    "forecast_days": 2,
                     "timezone": "auto",
                 },
             )
             response.raise_for_status()
-            current = response.json().get("current")
+            payload = response.json()
+            current = payload.get("current")
 
         if not isinstance(current, dict):
             raise ValueError("Open-Meteo response is missing current weather")
@@ -127,15 +173,16 @@ class WeatherObserver(Observer):
         humidity = _compact_number(current["relative_humidity_2m"])
         wind_kph = _compact_number(current["wind_speed_10m"])
         weather_code = int(current["weather_code"])
-        description = _WEATHER_DESCRIPTIONS.get(
-            weather_code, f"Unknown conditions ({weather_code})",
-        )
+        description = _description(weather_code)
         condition = description.lower()
 
         summary = f"{temp_c}°C, {description}"
 
         return {
             "city": city,
+            "timezone": payload["timezone"],
+            "current_time": current["time"],
+            **_forecast(payload, current["time"]),
             "temperature_c": temp_c,
             "feels_like_c": feels_like,
             "condition": condition,
