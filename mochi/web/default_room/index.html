@@ -670,11 +670,18 @@
             const w = res.data;
             const chips = [];
             if (w.city) chips.push(`📍 ${esc(w.city)}`);
-            if (w.condition || w.temp_c !== undefined) {
-              chips.push(`🌤 ${esc(w.condition || "")} ${w.temp_c !== undefined ? esc(w.temp_c) + "°C" : ""}`.trim());
+            const temp = w.temperature_c ?? w.temp_c;
+            const cond = w.description || w.condition || "";
+            if (cond || temp !== undefined) {
+              chips.push(`🌤 ${esc(cond)} ${temp !== undefined ? esc(temp) + "°C" : ""}`.trim());
             }
-            if (w.high_c !== undefined && w.low_c !== undefined) {
+            if (w.feels_like_c !== undefined) {
+              chips.push(`体感 ${esc(w.feels_like_c)}°C`);
+            } else if (w.high_c !== undefined && w.low_c !== undefined) {
               chips.push(`${esc(w.low_c)}° ~ ${esc(w.high_c)}°`);
+            }
+            if (w.humidity !== undefined) {
+              chips.push(`💧 ${esc(w.humidity)}%`);
             }
             if (chips.length) {
               strip.innerHTML = chips.map(c => `<span class="chip">${c}</span>`).join("");

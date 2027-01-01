@@ -207,7 +207,7 @@ def _render_shell_html(base: str) -> str:
         raw
         .replace("__BASE_PATH__", base)
         .replace("__APP_NAME__", config.WEB_APP_NAME or "Mochi")
-        .replace("__MOCHI_WEB_BOOT__", boot)
+        .replace("__BOOT_JSON__", boot)
     )
 
 
