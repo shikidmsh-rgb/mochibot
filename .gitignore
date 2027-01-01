@@ -45,6 +45,7 @@ run_admin.py
 # Debug screenshots
 *.png
 !docs/assets/mochibot.png
+!mochi/web/static/assets/*.png
 
 # Playwright MCP
 .playwright-mcp/
